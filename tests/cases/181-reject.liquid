@@ -1,0 +1,1 @@
+{{ items | reject: 2 | join: "" }}|{{ products | reject: "price", 20 | map: "title" | join: "," }}|{{ strings | reject: "b" | join: "" }}

@@ -1,0 +1,1 @@
+{% tablerow c in items cols: 1 %}{{ c }}{% endtablerow %}{% tablerow c in items %}{{ c }}{% endtablerow %}{% tablerow c in items cols: 0 %}{{ tablerowloop.col }}{{ c }}{% endtablerow %}

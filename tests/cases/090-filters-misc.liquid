@@ -1,0 +1,1 @@
+{{ "a<b>" | escape }}|{{ "a&amp;b" | escape_once }}|{{ "<b>bold</b> text" | strip_html }}|{{ "<script>x</script>ok" | strip_html }}|{{ "a b" | url_encode }}|{{ "a+b%20" | url_decode }}|{{ "hi" | base64_encode }}|{{ "aGk=" | base64_decode }}|{{ "hi" | md5 }}|{{ "hi" | sha1 }}|{{ "hi" | sha256 }}

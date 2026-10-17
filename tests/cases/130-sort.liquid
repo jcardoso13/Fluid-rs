@@ -1,0 +1,1 @@
+{{ strings | sort | join: "" }}|{{ strings | sort_natural | join: "" }}|{{ items | sort | join: "" }}|{{ products | sort: "title" | map: "title" | join: "," }}|{{ products | sort: "price" | map: "price" | join: "," }}

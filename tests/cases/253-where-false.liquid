@@ -1,0 +1,1 @@
+{{ products | where: "price", 10 | map: "title" | join: "," }}|{{ products | where: "missing" | size }}|{{ nothing | where: "x" | size }}

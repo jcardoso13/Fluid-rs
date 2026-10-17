@@ -1,0 +1,41 @@
+{
+  "name": "World",
+  "first": "John",
+  "last": "Doe",
+  "n": 5,
+  "x": 1.5,
+  "flag": true,
+  "off": false,
+  "nothing": null,
+  "empty_str": "",
+  "items": [
+    1,
+    2,
+    3
+  ],
+  "strings": [
+    "a",
+    "b",
+    "c"
+  ],
+  "products": [
+    {
+      "title": "A",
+      "price": 10
+    },
+    {
+      "title": "B",
+      "price": 20
+    }
+  ],
+  "hash": {
+    "a": 1,
+    "b": 2
+  },
+  "nested": {
+    "user": {
+      "name": "Jane"
+    }
+  },
+  "outer": "OUT"
+}

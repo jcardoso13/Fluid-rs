@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Secrets / local config
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+*.swp

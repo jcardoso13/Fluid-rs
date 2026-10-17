@@ -1,0 +1,1 @@
+{{ "2020-01-02 12:00:00" | time_zone: "UTC" | date: "%H" }}|{{ "2020-01-02 12:00:00" | time_zone: "America/New_York" | date: "%H" }}|{{ "2020-01-02" | time_zone: "Bad/Zone" | date: "%Y" }}|{{ "bad" | time_zone: "UTC" }}

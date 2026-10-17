@@ -1,0 +1,1 @@
+{{ strings | find: "b" }}|{{ items | find: 2 }}|{{ products | find: "title", "B" | map: "title" }}|{{ strings | find_index: "c" }}|{{ items | has: 3 }}|{{ strings | has: "b" }}|{{ hash | has: "a" }}|{{ hash | has: "zz" }}|{{ nothing | find: "x" }}
