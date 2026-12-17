@@ -1,12 +1,12 @@
 [package]
-name = "liquid-rust"
-version = "0.1.0"
+name = "fluid-rs"
+version = "1.0.0"
 edition = "2021"
 description = "Rust port of the Fluid .NET implementation of the Liquid Template Language"
 license = "MIT"
 
 [lib]
-name = "liquid_rust"
+name = "fluid_rs"
 path = "src/lib.rs"
 
 [dependencies]

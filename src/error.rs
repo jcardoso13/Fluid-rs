@@ -32,6 +32,20 @@ impl LiquidError {
         LiquidError { kind: ErrorKind::Limit, message: message.into() }
     }
 
+    /// Mirrors `LiquidException.ThrowFilterArgumentsCount(filter, expected, arguments)`.
+    pub fn wrong_filter_args(filter: &str, expected: usize, given: usize) -> Self {
+        LiquidError::runtime(format!(
+            "Wrong number of arguments for '{filter}' (given {given}, expected {expected})"
+        ))
+    }
+
+    /// Mirrors `LiquidException.ThrowFilterArgumentsCount(filter, min, max, arguments)`.
+    pub fn wrong_filter_args_range(filter: &str, min: usize, max: usize, given: usize) -> Self {
+        LiquidError::runtime(format!(
+            "Wrong number of arguments for '{filter}' (given {given}, expected {min}..{max})"
+        ))
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }

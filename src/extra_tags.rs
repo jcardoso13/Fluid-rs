@@ -5,10 +5,10 @@
 //! `CaptureJSON.Apply(parser)` / `CaptureXML.Apply(parser)`:
 //!
 //! ```
-//! use liquid_rust::{Template, TemplateContext, TemplateOptions};
+//! use fluid_rs::{Template, TemplateContext, TemplateOptions};
 //!
-//! let mut parser_options = liquid_rust::ParserOptions::default();
-//! liquid_rust::extra_tags::register_tags(&mut parser_options);
+//! let mut parser_options = fluid_rs::ParserOptions::default();
+//! fluid_rs::extra_tags::register_tags(&mut parser_options);
 //!
 //! let template =
 //!     Template::parse_with("{% capture_json t %}{\"a\":1}{% endcapture_json %}{{ t.a }}", parser_options)

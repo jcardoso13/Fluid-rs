@@ -4,17 +4,17 @@
 //! The expected values were captured from the reference implementation
 //! (.NET / CloudLiquid `FluidEngine`) and are intentionally literal.
 
-use liquid_rust::{ParserOptions, Template, TemplateContext, TemplateOptions, Value};
+use fluid_rs::{ParserOptions, Template, TemplateContext, TemplateOptions, Value};
 
 fn options() -> TemplateOptions {
     let mut options = TemplateOptions::default();
-    liquid_rust::extra_filters::register_filters(&mut options);
+    fluid_rs::extra_filters::register_filters(&mut options);
     options
 }
 
 fn parser_options() -> ParserOptions {
     let mut parser_options = ParserOptions::default();
-    liquid_rust::extra_tags::register_tags(&mut parser_options);
+    fluid_rs::extra_tags::register_tags(&mut parser_options);
     parser_options
 }
 
@@ -97,7 +97,7 @@ fn capture_json_renders_its_body_first() {
 fn capture_json_coerces_iso_dates() {
     assert_eq!(
         render(r#"{% capture_json t %}{"d":"2026-03-01T12:34:56","d2":"2026-03-01"}{% endcapture_json %}[{{ t.d | datatype }}][{{ t.d }}][{{ t.d2 | datatype }}]"#),
-        "[DateTime][2026-03-01 12:34:56Z][DateTime]"
+        "[DateTime][2026-03-01 12:34:56 +0000][DateTime]"
     );
 }
 
@@ -221,12 +221,12 @@ fn json_import_variants_differ_on_dates() {
     // `from_json` keeps strings; `from_json_dated` (the reference converter
     // used by the capture tag) coerces ISO-8601 strings.
     let json: serde_json::Value = serde_json::from_str(r#"{"d":"2026-03-01"}"#).unwrap();
-    assert!(matches!(liquid_rust::from_json(&json), Value::Dict(_)));
-    let Value::Dict(dict) = liquid_rust::from_json(&json) else {
+    assert!(matches!(fluid_rs::from_json(&json), Value::Dict(_)));
+    let Value::Dict(dict) = fluid_rs::from_json(&json) else {
         panic!("dict");
     };
     assert!(matches!(dict.get("d"), Some(Value::Str(_))));
-    let Value::Dict(dict) = liquid_rust::from_json_dated(&json) else {
+    let Value::Dict(dict) = fluid_rs::from_json_dated(&json) else {
         panic!("dict");
     };
     assert!(matches!(dict.get("d"), Some(Value::Date(_))));

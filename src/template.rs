@@ -6,9 +6,12 @@ use crate::error::Result;
 use crate::output::{Encoder, IdentityEncoder, Output};
 use crate::parser::{Parser, ParserOptions};
 use crate::render::{self, Completion};
+use crate::unicode::is_liquid_trimmed;
+
+use std::sync::Arc;
 
 pub struct Template {
-    pub(crate) texts: Vec<TextSpan>,
+    pub(crate) texts: Arc<[TextSpan]>,
     pub(crate) body: Vec<Statement>,
 }
 
@@ -20,7 +23,7 @@ impl Template {
 
     pub fn parse_with(source: &str, options: ParserOptions) -> Result<Template> {
         let (texts, body) = Parser::new(source, options).parse_template()?;
-        Ok(Template { texts, body })
+        Ok(Template { texts: Arc::from(texts), body })
     }
 
     /// Renders the template like `template.RenderAsync(context)` (no encoding).
@@ -46,12 +49,16 @@ impl Template {
         encoder: &dyn Encoder,
         ctx: &mut TemplateContext,
     ) -> Result<Completion> {
-        render::render_statements(&self.texts, &self.body, output, encoder, ctx)
+        ctx.enter_render();
+        let res = render::render_statements(&self.texts, &self.body, output, encoder, ctx);
+        ctx.exit_render();
+        res
     }
 }
 
 impl TextSpan {
-    /// Applies whitespace control, mirroring `TextSpanStatement.PrepareBuffer`.
+    /// Applies whitespace control, mirroring Fluid v3 `TextSpanStatement.PrepareBuffer`
+    /// using `LiquidWhiteSpace.IsTrimmed`.
     pub fn prepare(&self, options: &TemplateOptions) -> String {
         let strip_left = self.strip_left
             || (self.prev_is_tag && options.trimming.tag_right)
@@ -73,7 +80,7 @@ impl TextSpan {
             let mut i = start;
             while i <= end {
                 let c = chars[i as usize];
-                if c.is_whitespace() {
+                if is_liquid_trimmed(c) {
                     start += 1;
                     if first_new_line.is_none() && c == '\n' {
                         first_new_line = Some(start);
@@ -95,7 +102,7 @@ impl TextSpan {
             let mut i = end;
             while i >= start {
                 let c = chars[i as usize];
-                if c.is_whitespace() {
+                if is_liquid_trimmed(c) {
                     if last_new_line.is_none() && c == '\n' {
                         last_new_line = Some(end);
                     }

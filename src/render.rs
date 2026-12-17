@@ -1,13 +1,18 @@
-//! Statement and expression evaluation.
+//! Statement and expression evaluation (Fluid v3 parity).
 
 use crate::ast::*;
-use crate::context::{ScopeBehavior, TemplateContext, INCDEC_PREFIX};
+use crate::context::{ScopeBehavior, TemplateContext};
 use crate::error::{LiquidError, Result};
 use crate::filters::FilterArgs;
 use crate::number::Number;
 use crate::output::{Encoder, IdentityEncoder, Output};
 use crate::template::Template;
-use crate::value::{DateValue, ForLoopData, TableRowData, Value};
+use crate::unicode::{is_liquid_whitespace, to_int32_saturated, try_parse_int32_saturated};
+use crate::value::{
+    DateValue, ForLoopData, FunctionData, RangeData, TableRowData, Value,
+};
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use std::cmp::Ordering as CmpOrdering;
 use std::sync::Arc;
 
@@ -22,7 +27,7 @@ pub enum Completion {
 /// The body of a custom block tag, handed to its handler (the statement list
 /// of `RegisterIdentifierBlock`'s callback).
 pub struct BlockBody<'a> {
-    pub(crate) texts: &'a [TextSpan],
+    pub(crate) texts: &'a Arc<[TextSpan]>,
     pub(crate) body: &'a [Statement],
 }
 
@@ -46,7 +51,7 @@ impl BlockBody<'_> {
 }
 
 pub fn render_statements(
-    texts: &[TextSpan],
+    texts: &Arc<[TextSpan]>,
     stmts: &[Statement],
     output: &mut Output,
     encoder: &dyn Encoder,
@@ -56,7 +61,7 @@ pub fn render_statements(
 }
 
 fn render_block(
-    texts: &[TextSpan],
+    texts: &Arc<[TextSpan]>,
     stmts: &[Statement],
     output: &mut Output,
     encoder: &dyn Encoder,
@@ -72,48 +77,99 @@ fn render_block(
     Ok(Completion::Normal)
 }
 
-/// `Statement.IsWhitespaceOrCommentOnly`: blocks made only of these statements
-/// suppress their whitespace text spans while rendering (a Fluid optimization
-/// that is observable in the output).
+/// Mirrors Fluid v3 `PendingInterruptsStatement`:
+/// Renders statements up to the first non-text statement, then returns its completion
+/// or pops the next pending interrupt from `ctx`.
+fn render_pending_interrupts(
+    texts: &Arc<[TextSpan]>,
+    stmts: &[Statement],
+    skip_text: bool,
+    output: &mut Output,
+    encoder: &dyn Encoder,
+    ctx: &mut TemplateContext,
+) -> Result<Completion> {
+    for stmt in stmts {
+        if matches!(stmt, Statement::Text(_)) {
+            if !skip_text {
+                render_statement(texts, stmt, output, encoder, ctx, false)?;
+            }
+            continue;
+        }
+
+        let completion = render_statement(texts, stmt, output, encoder, ctx, skip_text)?;
+        if completion != Completion::Normal {
+            return Ok(completion);
+        }
+        if let Some(pending) = ctx.pop_interrupt() {
+            return Ok(pending);
+        }
+    }
+    Ok(ctx.pop_interrupt().unwrap_or(Completion::Normal))
+}
+
+/// Fluid v3 `Statement.IsWhitespaceOrCommentOnly`: blocks composed solely of these
+/// suppress whitespace `TextSpan`s while rendering.
 fn is_whitespace_or_comment_only(texts: &[TextSpan], stmt: &Statement) -> bool {
     match stmt {
-        Statement::Text(id) => texts[*id as usize].text.chars().all(|c| c.is_whitespace()),
+        Statement::Text(id) => texts[*id as usize].text.chars().all(is_liquid_whitespace),
         Statement::Assign { .. }
         | Statement::Break
         | Statement::Continue
         | Statement::Capture { .. }
         | Statement::Comment
-        | Statement::Cycle { .. }
-        | Statement::Decrement(_)
-        | Statement::Doc
-        | Statement::Increment(_) => true,
+        | Statement::Macro { .. }
+        | Statement::From { .. } => true,
+        Statement::Doc(text) => text.is_empty(),
         Statement::If { branches, else_body } | Statement::Unless { branches, else_body } => {
-            let main_ok = branches.iter().all(|b| {
-                b.body.iter().all(|s| is_whitespace_or_comment_only(texts, s))
-            });
-            if !main_ok {
+            if !branches
+                .iter()
+                .all(|b| b.body.iter().all(|s| is_whitespace_or_comment_only(texts, s)))
+            {
                 return false;
             }
-            if let Some(body) = else_body {
-                if !body.iter().all(|s| is_whitespace_or_comment_only(texts, s)) {
-                    return false;
-                }
-            }
-            true
+            else_body
+                .as_deref()
+                .map(|b| b.iter().all(|s| is_whitespace_or_comment_only(texts, s)))
+                .unwrap_or(true)
         }
-        Statement::Case { blocks, .. } => blocks.iter().all(|block| {
-            let body = match block {
-                CaseBlock::When { body, .. } | CaseBlock::Else { body } => body,
-            };
+        Statement::Case { blocks, leading_text_is_blank, .. } => {
+            if !*leading_text_is_blank {
+                return false;
+            }
+            blocks.iter().all(|block| {
+                let body = match block {
+                    CaseBlock::When { body, .. } | CaseBlock::Else { body } => body,
+                };
+                body.iter().all(|s| is_whitespace_or_comment_only(texts, s))
+            })
+        }
+        Statement::For { body, else_body, .. } => {
             body.iter().all(|s| is_whitespace_or_comment_only(texts, s))
-        }),
+                && else_body
+                    .as_deref()
+                    .map(|b| b.iter().all(|s| is_whitespace_or_comment_only(texts, s)))
+                    .unwrap_or(true)
+        }
         Statement::Liquid(stmts) => stmts.iter().all(|s| is_whitespace_or_comment_only(texts, s)),
-        _ => false,
+        Statement::Output(_)
+        | Statement::Raw(_)
+        | Statement::Cycle { .. }
+        | Statement::Increment(_)
+        | Statement::Decrement(_)
+        | Statement::TableRow { .. }
+        | Statement::IfChanged { .. }
+        | Statement::Include { .. }
+        | Statement::Render { .. }
+        | Statement::CustomBlock { .. } => false,
     }
 }
 
+fn block_is_blank(texts: &[TextSpan], stmts: &[Statement]) -> bool {
+    stmts.iter().all(|s| is_whitespace_or_comment_only(texts, s))
+}
+
 fn render_statement(
-    texts: &[TextSpan],
+    texts: &Arc<[TextSpan]>,
     stmt: &Statement,
     output: &mut Output,
     encoder: &dyn Encoder,
@@ -125,19 +181,9 @@ fn render_statement(
             if suppress_texts {
                 return Ok(Completion::Normal);
             }
-            let text = texts[*id as usize].prepare(ctx.options);
-            if text.is_empty() {
-                return Ok(Completion::Normal);
-            }
             ctx.increment_steps()?;
-            output.write(&text)
-                .map(|_| Completion::Normal)
-        }
-
-        Statement::Output(expr) => {
-            ctx.increment_steps()?;
-            let value = eval(expr, ctx)?;
-            value.write_to(output, encoder)?;
+            let prepared = texts[*id as usize].prepare(&ctx.options);
+            output.write(&prepared)?;
             Ok(Completion::Normal)
         }
 
@@ -147,106 +193,170 @@ fn render_statement(
             Ok(Completion::Normal)
         }
 
-        Statement::Comment | Statement::Doc => {
+        Statement::Comment | Statement::Doc(_) => Ok(Completion::Normal),
+
+        Statement::Break => Ok(Completion::Break),
+        Statement::Continue => Ok(Completion::Continue),
+
+        Statement::Output(expr) => {
             ctx.increment_steps()?;
+            let value = eval(expr, ctx)?;
+            value.write_to(output, encoder)?;
             Ok(Completion::Normal)
         }
 
         Statement::Assign { name, value } => {
             ctx.increment_steps()?;
-            let value = eval(value, ctx)?;
-            ctx.set(name, value);
+            let evaluated = eval(value, ctx)?;
+            ctx.set(name, evaluated);
             Ok(Completion::Normal)
         }
 
         Statement::Capture { name, body } => {
-            if body.iter().all(|s| is_whitespace_or_comment_only(texts, s)) {
-                ctx.set(name, Value::str(""));
-                return Ok(Completion::Normal);
-            }
-            let mut buffer = Output::new(ctx.options.max_output_size);
-            let completion = render_block(texts, body, &mut buffer, encoder, ctx, false)?;
-            let result = Value::raw_str(buffer.into_string());
-            // Captured blocks are never encoded.
+            let mut completion = Completion::Normal;
+            let result = if body.is_empty() {
+                Value::raw_str("")
+            } else {
+                let mut capture_output = Output::new(ctx.options.max_output_size);
+                for inner in body {
+                    completion =
+                        render_statement(texts, inner, &mut capture_output, encoder, ctx, false)?;
+                    if completion != Completion::Normal {
+                        break;
+                    }
+                }
+                Value::raw_str(capture_output.into_string())
+            };
             ctx.set(name, result);
             Ok(completion)
         }
 
-        Statement::If { branches, else_body } => {
-            let suppress = is_whitespace_or_comment_only(texts, stmt);
-            for (index, branch) in branches.iter().enumerate() {
-                let cond = eval(&branch.condition, ctx)?;
-                if cond.to_bool() {
-                    // The main body uses the statement-level flag; `elsif`
-                    // bodies apply their own suppression rule.
-                    let branch_suppress = if index == 0 {
-                        suppress
+        Statement::Increment(name) => {
+            ctx.increment_steps()?;
+            let key = TemplateContext::incdec_key(name);
+            let existing = ctx.get(&key);
+            let (current_val, next_num) = if existing.is_nil() {
+                (Value::int(0), Number::from_i64(1))
+            } else {
+                let cur = existing.to_number();
+                (existing, cur.add(Number::from_i64(1)))
+            };
+            current_val.write_to(output, encoder)?;
+            ctx.set(&key, Value::Number(next_num));
+            Ok(Completion::Normal)
+        }
+
+        Statement::Decrement(name) => {
+            ctx.increment_steps()?;
+            let key = TemplateContext::incdec_key(name);
+            let existing = ctx.get(&key);
+            let next = if existing.is_nil() {
+                Number::from_i64(-1)
+            } else {
+                existing.to_number().sub(Number::from_i64(1))
+            };
+            let next_val = Value::Number(next);
+            ctx.set(&key, next_val.clone());
+            next_val.write_to(output, encoder)?;
+            Ok(Completion::Normal)
+        }
+
+        Statement::Cycle { group, values, statement_id } => {
+            ctx.increment_steps()?;
+            let key = match group {
+                Some(group_expr) => {
+                    let g = eval(group_expr, ctx)?;
+                    if g.is_nil() {
+                        "named_".to_string()
                     } else {
-                        branch.body.iter().all(|s| is_whitespace_or_comment_only(texts, s))
-                    };
-                    return render_block(texts, &branch.body, output, encoder, ctx, branch_suppress);
+                        format!("named_{}", g.to_string_value())
+                    }
+                }
+                None => {
+                    if values.iter().all(Expression::is_literal) {
+                        let mut parts = Vec::with_capacity(values.len());
+                        for e in values {
+                            parts.push(cycle_literal_key(e));
+                        }
+                        format!("cycle_{}", parts.join(","))
+                    } else {
+                        format!("cycle_stmt_{statement_id}")
+                    }
+                }
+            };
+
+            let mut iteration = *ctx.cycle_counters.get(&key).unwrap_or(&0);
+            let value = if iteration < values.len() {
+                eval(&values[iteration], ctx)?
+            } else {
+                Value::Nil
+            };
+            value.write_to(output, encoder)?;
+
+            iteration += 1;
+            if values.is_empty() || iteration >= values.len() {
+                iteration = 0;
+            }
+            ctx.cycle_counters.insert(key, iteration);
+            Ok(Completion::Normal)
+        }
+
+        Statement::If { branches, else_body } => {
+            let is_blank = is_whitespace_or_comment_only(texts, stmt);
+            for branch in branches {
+                if eval(&branch.condition, ctx)?.to_bool() {
+                    return render_block(texts, &branch.body, output, encoder, ctx, is_blank);
                 }
             }
             if let Some(body) = else_body {
-                // The else block applies its own suppression rule.
-                let else_suppress =
-                    body.iter().all(|s| is_whitespace_or_comment_only(texts, s));
-                return render_block(texts, body, output, encoder, ctx, else_suppress);
+                return render_block(texts, body, output, encoder, ctx, is_blank);
             }
             Ok(Completion::Normal)
         }
 
         Statement::Unless { branches, else_body } => {
-            let suppress = is_whitespace_or_comment_only(texts, stmt);
-            // The main body runs when the first condition is *false*; elsif
-            // branches then use normal if logic.
-            let first = eval(&branches[0].condition, ctx)?;
-            if !first.to_bool() {
-                return render_block(texts, &branches[0].body, output, encoder, ctx, suppress);
-            }
-            for branch in branches.iter().skip(1) {
-                let cond = eval(&branch.condition, ctx)?;
-                if cond.to_bool() {
-                    let branch_suppress =
-                        branch.body.iter().all(|s| is_whitespace_or_comment_only(texts, s));
-                    return render_block(texts, &branch.body, output, encoder, ctx, branch_suppress);
+            let is_blank = is_whitespace_or_comment_only(texts, stmt);
+            if let Some((first, rest)) = branches.split_first() {
+                if !eval(&first.condition, ctx)?.to_bool() {
+                    return render_block(texts, &first.body, output, encoder, ctx, is_blank);
                 }
-            }
-            if let Some(body) = else_body {
-                let else_suppress =
-                    body.iter().all(|s| is_whitespace_or_comment_only(texts, s));
-                return render_block(texts, body, output, encoder, ctx, else_suppress);
+                for branch in rest {
+                    if eval(&branch.condition, ctx)?.to_bool() {
+                        return render_block(texts, &branch.body, output, encoder, ctx, is_blank);
+                    }
+                }
+                if let Some(body) = else_body {
+                    return render_block(texts, body, output, encoder, ctx, is_blank);
+                }
             }
             Ok(Completion::Normal)
         }
 
-        Statement::Case { expr, blocks } => {
+        Statement::Case { expr, blocks, .. } => {
             ctx.increment_steps()?;
-            let value = eval(expr, ctx)?;
-            let suppress = is_whitespace_or_comment_only(texts, stmt);
+            let is_blank = is_whitespace_or_comment_only(texts, stmt);
+            let target = eval(expr, ctx)?;
             let mut has_matched = false;
+
             for block in blocks {
                 match block {
                     CaseBlock::When { values, body } => {
                         for option in values {
-                            let option_value = eval(option, ctx)?;
-                            if value.equals(&option_value) {
+                            let opt_val = eval(option, ctx)?;
+                            if target.equals(&opt_val) {
                                 has_matched = true;
                                 let completion =
-                                    render_block(texts, body, output, encoder, ctx, suppress)?;
+                                    render_block(texts, body, output, encoder, ctx, is_blank)?;
                                 if completion != Completion::Normal {
                                     return Ok(completion);
                                 }
-                                // Fluid keeps checking the remaining options of
-                                // this block and the following blocks.
                             }
                         }
                     }
                     CaseBlock::Else { body } => {
-                        // Every `else` block renders when nothing matched yet.
                         if !has_matched {
                             let completion =
-                                render_block(texts, body, output, encoder, ctx, suppress)?;
+                                render_block(texts, body, output, encoder, ctx, is_blank)?;
                             if completion != Completion::Normal {
                                 return Ok(completion);
                             }
@@ -260,101 +370,46 @@ fn render_statement(
         Statement::For {
             name,
             source,
+            source_name,
             limit,
             offset,
             reversed,
             body,
             else_body,
-        } => render_for(texts, name, source, limit.as_ref(), offset.as_ref(), *reversed, body, else_body.as_ref(), output, encoder, ctx),
-
-        Statement::TableRow {
+        } => render_for(
+            texts,
             name,
             source,
-            cols,
-            limit,
-            offset,
+            source_name,
+            limit.as_ref(),
+            offset.as_ref(),
+            *reversed,
             body,
-        } => render_tablerow(texts, name, source, cols.as_ref(), limit.as_ref(), offset.as_ref(), body, output, encoder, ctx),
+            else_body.as_deref(),
+            output,
+            encoder,
+            ctx,
+        ),
 
-        Statement::Increment(var_name) => {
-            ctx.increment_steps()?;
-            let key = format!("{}{}", INCDEC_PREFIX, var_name);
-            let current = ctx.get(&key);
-            let value = if current.is_nil() {
-                Number::zero()
-            } else {
-                current.to_number()
-            };
-            // `increment` echoes the value before incrementing.
-            let next = Value::Number(value.add(Number::from_i64(1)));
-            ctx.set(&key, next);
-            Value::Number(value).write_to(output, encoder)?;
-            Ok(Completion::Normal)
-        }
-
-        Statement::Decrement(var_name) => {
-            ctx.increment_steps()?;
-            let key = format!("{}{}", INCDEC_PREFIX, var_name);
-            let current = ctx.get(&key);
-            let value = if current.is_nil() {
-                Number::from_i64(-1)
-            } else {
-                current.to_number().sub(Number::from_i64(1))
-            };
-            ctx.set(&key, Value::Number(value));
-            Value::Number(value).write_to(output, encoder)?;
-            Ok(Completion::Normal)
-        }
-
-        Statement::Cycle { group, values } => {
-            ctx.increment_steps()?;
-            let key = match group {
-                Some(g) => {
-                    let group_value = eval(g, ctx)?;
-                    format!(
-                        "named_{}",
-                        if group_value.is_nil() {
-                            String::new()
-                        } else {
-                            group_value.to_string_value()
-                        }
-                    )
-                }
-                None => {
-                    let has_lookup = values.iter().any(|v| v.is_member());
-                    if has_lookup {
-                        format!("cycle_stmt_{}", statement_key(values))
-                    } else {
-                        let names: Vec<&str> =
-                            values.iter().map(|v| v.type_name()).collect();
-                        format!("cycle_{}", names.join(","))
-                    }
-                }
-            };
-
-            let counters = ctx.cycle_counters.clone();
-            let iteration = counters.get(&key).copied().unwrap_or(0);
-
-            let value = if iteration < values.len() {
-                eval(&values[iteration], ctx)?
-            } else {
-                Value::Nil
-            };
-            value.write_to(output, encoder)?;
-
-            let mut next = iteration + 1;
-            if values.is_empty() || next >= values.len() {
-                next = 0;
-            }
-            ctx.cycle_counters.insert(key, next);
-            Ok(Completion::Normal)
-        }
+        Statement::TableRow { name, source, cols, limit, offset, body } => render_tablerow(
+            texts,
+            name,
+            source,
+            cols.as_ref(),
+            limit.as_ref(),
+            offset.as_ref(),
+            body,
+            output,
+            encoder,
+            ctx,
+        ),
 
         Statement::IfChanged { body } => {
             ctx.increment_steps()?;
-            let mut buffer = Output::new(ctx.options.max_output_size);
-            let completion = render_block(texts, body, &mut buffer, encoder, ctx, false)?;
-            let current = buffer.into_string();
+            let mut capture_output = Output::new(ctx.options.max_output_size);
+            let completion =
+                render_block(texts, body, &mut capture_output, encoder, ctx, false)?;
+            let current = capture_output.into_string();
             if ctx.ifchanged_previous.as_deref() != Some(current.as_str()) {
                 ctx.ifchanged_previous = Some(current.clone());
                 output.write(&current)?;
@@ -362,353 +417,427 @@ fn render_statement(
             Ok(completion)
         }
 
-        Statement::Break => Ok(Completion::Break),
-        Statement::Continue => Ok(Completion::Continue),
+        Statement::Liquid(stmts) => {
+            render_block(texts, stmts, output, encoder, ctx, suppress_texts)
+        }
 
-        Statement::Liquid(stmts) => render_block(texts, stmts, output, encoder, ctx, false),
-
-        Statement::Include {
+        Statement::Include { template, with, for_, alias, assigns } => render_include(
             template,
-            with,
-            for_,
-            alias,
+            with.as_ref(),
+            for_.as_ref(),
+            alias.as_deref(),
             assigns,
-        } => render_include(texts, template, with.as_ref(), for_.as_ref(), alias.as_deref(), assigns, output, encoder, ctx),
+            output,
+            encoder,
+            ctx,
+        ),
 
-        Statement::Render {
+        Statement::Render { name, with, for_, alias, assigns } => render_render_tag(
             name,
-            with,
-            for_,
-            alias,
+            with.as_ref(),
+            for_.as_ref(),
+            alias.as_deref(),
             assigns,
-        } => render_render(texts, name, with.as_ref(), for_.as_ref(), alias.as_deref(), assigns, output, encoder, ctx),
+            output,
+            encoder,
+            ctx,
+        ),
 
-        Statement::CustomBlock {
-            block,
-            identifier,
-            body,
-        } => {
-            ctx.increment_steps()?;
+        Statement::Macro { name, params, body } => {
+            let mut evaluated_defaults = Vec::with_capacity(params.len());
+            for (param_name, default_expr) in params {
+                let default_val = match default_expr {
+                    Some(expr) => eval(expr, ctx)?,
+                    None => Value::Nil,
+                };
+                evaluated_defaults.push((param_name.clone(), default_val));
+            }
+            let func = Value::Function(Arc::new(FunctionData::Macro {
+                params: evaluated_defaults,
+                statements: Arc::new(body.clone()),
+                texts: Arc::clone(texts),
+            }));
+            ctx.set(name, func);
+            Ok(Completion::Normal)
+        }
+
+        Statement::From { path, functions } => {
+            let raw_path = eval(path, ctx)?.to_string_value();
+            let resolved_path = if raw_path.len() >= 7
+                && raw_path[raw_path.len() - 7..].eq_ignore_ascii_case(".liquid")
+            {
+                raw_path
+            } else {
+                format!("{raw_path}.liquid")
+            };
+
+            let (template, _) = load_template(&resolved_path, ctx, true)?;
+
+            let scope_idx = ctx.enter_scope(ScopeBehavior::Local)?;
+            let mut discard = Output::new(ctx.options.max_output_size);
+            let render_res = template.render_to(&mut discard, encoder, ctx);
+            let imported: Vec<(String, Value)> = if render_res.is_ok() {
+                if functions.is_empty() {
+                    ctx.own_values()
+                        .into_iter()
+                        .filter(|(_, v)| matches!(v, Value::Function(_)))
+                        .collect()
+                } else {
+                    functions
+                        .iter()
+                        .filter_map(|fname| {
+                            let val = ctx.get(fname);
+                            if matches!(val, Value::Function(_)) {
+                                Some((fname.clone(), val))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            };
+            ctx.exit_scope(scope_idx);
+            render_res?;
+
+            for (fname, func) in imported {
+                ctx.set(&fname, func);
+            }
+            Ok(Completion::Normal)
+        }
+
+        Statement::CustomBlock { block, identifier, body } => {
             (block.handler)(identifier, &BlockBody { texts, body }, ctx)
         }
     }
 }
 
-/// A stable key for a `cycle` call site (`RuntimeHelpers.GetHashCode` stand-in).
-fn statement_key(values: &[Expression]) -> String {
-    format!("{}_{}", values.as_ptr() as usize, values.len())
+fn cycle_literal_key(expr: &Expression) -> String {
+    match expr {
+        Expression::Literal(Value::Str(s)) => {
+            format!("'{}'", s.text.replace('\'', "''"))
+        }
+        Expression::Literal(Value::Number(n)) => n.to_string_value(),
+        Expression::Literal(Value::BigNumber(bn)) => bn.render(),
+        Expression::Literal(Value::Bool(b)) => if *b { "true" } else { "false" }.to_string(),
+        _ => String::new(),
+    }
 }
 
-// ------------------------------------------------------------------- for loop
+// ------------------------------------------------------------------ for loop
 
 #[allow(clippy::too_many_arguments)]
 fn render_for(
-    texts: &[TextSpan],
+    texts: &Arc<[TextSpan]>,
     name: &str,
     source: &Expression,
+    source_name: &str,
     limit: Option<&Expression>,
     offset: Option<&Expression>,
     reversed: bool,
     body: &[Statement],
-    else_body: Option<&Vec<Statement>>,
+    else_body: Option<&[Statement]>,
     output: &mut Output,
     encoder: &dyn Encoder,
     ctx: &mut TemplateContext,
 ) -> Result<Completion> {
-    let evaluated_source = eval(source, ctx)?;
+    let is_blank = block_is_blank(texts, body)
+        && else_body.map(|b| block_is_blank(texts, b)).unwrap_or(true);
 
-    // `offset: continue` uses a per-source cursor shared by every loop over the
-    // same source and identifier. `forloop.name`/`forloop.Source` follow the
-    // same naming scheme.
-    let source_literal = member_path(source);
-    let source_name = match (&source_literal, source) {
-        (Some(path), _) => Some(path.clone()),
-        (None, Expression::Range(from, to)) => {
-            let from_value = to_int(&eval(from, ctx)?);
-            let to_value = to_int(&eval(to, ctx)?);
-            Some(format!("({}..{})", from_value, to_value))
-        }
-        _ => None,
+    let evaluated = eval(source, ctx)?;
+
+    let collection_name = if !source_name.is_empty() {
+        source_name.to_string()
+    } else if let Value::Range(r) = &evaluated {
+        format!("({}..{})", r.start, r.end)
+    } else {
+        String::new()
     };
-    let continue_key = match (&source_literal, source) {
-        (Some(path), _) => Some(format!("for_continue_{}-{}", name, path)),
-        (None, Expression::Range(_, _)) => {
-            source_name.as_ref().map(|s| format!("for_continue_{}-{}", name, s))
-        }
-        (None, _) => Some(format!(
-            "for_continue_{}-stmt_{}",
-            name,
-            source as *const Expression as usize
-        )),
+
+    let continue_key = if !collection_name.is_empty() {
+        Some(format!("for_continue_{name}-{collection_name}"))
+    } else {
+        None
     };
+
+    let is_string = matches!(&evaluated, Value::Str(_));
+    let items: Vec<Value> = if is_string { Vec::new() } else { enumerate(&evaluated) };
+
     let offset_is_continue = matches!(
         offset,
-        Some(Expression::Member(segments))
-            if segments.len() == 1 && matches!(&segments[0], MemberSegment::Identifier(id) if id == "continue")
+        Some(Expression::Member(segs))
+            if segs.len() == 1
+                && matches!(&segs[0], MemberSegment::Identifier(id) if id == "continue")
     );
 
-    // Empty strings are treated as empty collections.
-    let empty_source = match &evaluated_source {
-        Value::Str(s) => s.text.is_empty(),
-        _ => false,
-    };
-
-    let items = if empty_source {
-        Vec::new()
-    } else {
-        enumerate(&evaluated_source)
-    };
-
-    if items.is_empty() {
-        return render_for_else(texts, else_body, output, encoder, ctx);
-    }
-
-    let mut start_index: i64 = 0;
-    if offset_is_continue {
-        if let Some(key) = &continue_key {
-            start_index = ctx.get(key).to_number().to_i64();
-        }
-    } else if let Some(offset) = offset {
-        start_index = eval_int_arg("offset", offset, ctx)?;
-    }
-
-    // Fluid does not clamp the start index: a negative offset makes the loop
-    // read out of range and throw.
-    let mut count = (items.len() as i64 - start_index).max(0) as usize;
-
-    if let Some(limit) = limit {
-        let limit_value = eval_int_arg("limit", limit, ctx)?;
-        if limit_value >= 0 {
-            count = count.min(limit_value as usize);
+    let mut start_index: i64 = if let Some(offset_expr) = offset {
+        if offset_is_continue {
+            match &continue_key {
+                Some(key) => to_int32_saturated(ctx.get(key).to_number().to_decimal()) as i64,
+                None => 0,
+            }
         } else {
-            count = count.saturating_sub((-limit_value) as usize);
+            eval_for_int_arg("offset", offset_expr, ctx)?.unwrap_or(0)
         }
+    } else {
+        0
+    };
+
+    let mut items_before_first: i64 = 0;
+    if start_index < 0 {
+        items_before_first = -start_index;
+        start_index = 0;
+    }
+
+    let count: usize = if is_string {
+        if let Some(limit_expr) = limit {
+            let _ = eval_for_int_arg("limit", limit_expr, ctx)?;
+        }
+        items_before_first -= start_index;
+        start_index = 0;
+        match &evaluated {
+            Value::Str(s) if !s.text.is_empty() => 1,
+            _ => 0,
+        }
+    } else {
+        let mut c = (items.len() as i64 - start_index).max(0) as usize;
+        if let Some(limit_expr) = limit {
+            if let Some(lim) = eval_for_int_arg("limit", limit_expr, ctx)? {
+                let effective = (lim - items_before_first).max(0) as usize;
+                c = c.min(effective);
+            }
+        }
+        c
+    };
+
+    if let Some(ref key) = continue_key {
+        ctx.set(key, Value::int(start_index + count as i64 - items_before_first));
     }
 
     if count == 0 {
-        return render_for_else(texts, else_body, output, encoder, ctx);
+        if let Some(else_stmts) = else_body {
+            let _ = render_block(texts, else_stmts, output, encoder, ctx, is_blank)?;
+        }
+        return Ok(ctx.pop_interrupt().unwrap_or(Completion::Normal));
     }
 
-    let parent_loop = ctx.get("forloop");
-    let scope = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
-
-    let end_index_exclusive = start_index + count as i64;
-
-    let base_loop = ForLoopData {
-        length: count,
-        index: 0,
-        index0: 0,
-        rindex: 0,
-        rindex0: 0,
-        first: false,
-        last: false,
-        identifier: name.to_string(),
-        source: source_name.unwrap_or_default(),
-        parent: match &parent_loop {
-            Value::ForLoop(f) if !f.is_render_loop => Some(Arc::clone(f)),
-            _ => None,
-        },
-        is_render_loop: false,
+    let parent_loop = match ctx.get("forloop") {
+        Value::ForLoop(p) if !p.is_render_loop => Some(p),
+        _ => None,
     };
 
-    ctx.set_own("forloop", Value::ForLoop(Arc::new(base_loop.clone())));
-    if let Value::ForLoop(parent) = &parent_loop {
-        if !parent.is_render_loop {
+    let scope_idx = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
+    let loop_res: Result<()> = (|| {
+        if let Some(ref parent) = parent_loop {
             ctx.set_own("parentloop", Value::ForLoop(Arc::clone(parent)));
         }
-    }
 
-    let suppress_body = body.len() == 1
-        && matches!(&body[0], Statement::Text(id) if texts[*id as usize].text.chars().all(|c| c.is_whitespace()));
+        let end_index_exclusive = start_index as usize + count;
 
-    for iteration in 0..count {
-        ctx.increment_steps()?;
-        let item_index = if reversed {
-            end_index_exclusive - 1 - iteration as i64
-        } else {
-            start_index + iteration as i64
-        };
-        let item = items
-            .get(item_index as usize)
-            .filter(|_| item_index >= 0)
-            .ok_or_else(out_of_range)?
-            .clone();
-        ctx.set_own(name, item);
+        for iteration in 0..count {
+            ctx.increment_steps()?;
 
-        let mut current = base_loop.clone();
-        current.index = iteration + 1;
-        current.index0 = iteration;
-        current.rindex = count - iteration;
-        current.rindex0 = count - iteration - 1;
-        current.first = iteration == 0;
-        current.last = iteration == count - 1;
-        ctx.set_own("forloop", Value::ForLoop(Arc::new(current)));
+            let item = if is_string {
+                evaluated.clone()
+            } else {
+                let idx = if reversed {
+                    end_index_exclusive - 1 - iteration
+                } else {
+                    start_index as usize + iteration
+                };
+                items[idx].clone()
+            };
 
-        if !suppress_body {
-            let completion = render_block(texts, body, output, encoder, ctx, false)?;
+            ctx.set_own(name, item);
+
+            let loop_data = ForLoopData {
+                length: count,
+                index: iteration + 1,
+                index0: iteration,
+                rindex: count - iteration,
+                rindex0: count - iteration - 1,
+                first: iteration == 0,
+                last: iteration == count - 1,
+                identifier: name.to_string(),
+                source: collection_name.clone(),
+                parent: parent_loop.clone(),
+                is_render_loop: false,
+            };
+            ctx.set_own("forloop", Value::ForLoop(Arc::new(loop_data)));
+
+            let completion = if ctx.has_pending_interrupts() {
+                render_pending_interrupts(texts, body, is_blank, output, encoder, ctx)?
+            } else {
+                render_block(texts, body, output, encoder, ctx, is_blank)?
+            };
+
             if completion == Completion::Break {
                 break;
             }
+            if completion == Completion::Continue {
+                continue;
+            }
         }
-    }
+        Ok(())
+    })();
+    ctx.exit_scope(scope_idx);
+    loop_res?;
 
-    if let Some(key) = &continue_key {
-        ctx.set(key, Value::int(end_index_exclusive));
-    }
-
-    ctx.exit_scope(scope);
-    // `ForStatement` always completes normally: `break`/`continue` are
-    // consumed by the loop itself.
-    Ok(Completion::Normal)
+    Ok(ctx.pop_interrupt().unwrap_or(Completion::Normal))
 }
 
-fn render_for_else(
-    texts: &[TextSpan],
-    else_body: Option<&Vec<Statement>>,
-    output: &mut Output,
-    encoder: &dyn Encoder,
-    ctx: &mut TemplateContext,
-) -> Result<Completion> {
-    if let Some(body) = else_body {
-        let suppress = body.iter().all(|s| is_whitespace_or_comment_only(texts, s));
-        return render_block(texts, body, output, encoder, ctx, suppress);
-    }
-    Ok(Completion::Normal)
-}
+// ------------------------------------------------------------------ tablerow
 
-// ----------------------------------------------------------------- tablerow
+const EMPTY_TABLEROW: &str = "<tr class=\"row1\">\n</tr>\n";
 
 #[allow(clippy::too_many_arguments)]
 fn render_tablerow(
-    texts: &[TextSpan],
+    texts: &Arc<[TextSpan]>,
     name: &str,
     source: &Expression,
-    cols: Option<&Expression>,
-    limit: Option<&Expression>,
-    offset: Option<&Expression>,
+    cols_expr: Option<&Expression>,
+    limit_expr: Option<&Expression>,
+    offset_expr: Option<&Expression>,
     body: &[Statement],
     output: &mut Output,
     encoder: &dyn Encoder,
     ctx: &mut TemplateContext,
 ) -> Result<Completion> {
-    let evaluated_source = eval(source, ctx)?;
+    let evaluated = eval(source, ctx)?;
+    let is_keyword = matches!(evaluated, Value::Blank | Value::Empty);
 
-    let empty_source = match &evaluated_source {
-        Value::Str(s) => s.text.is_empty(),
-        _ => false,
+    if !is_keyword && (evaluated.is_nil() || matches!(evaluated, Value::Bool(false))) {
+        return Ok(Completion::Normal);
+    }
+
+    if is_keyword || matches!(&evaluated, Value::Str(s) if s.text.is_empty()) {
+        output.write(EMPTY_TABLEROW)?;
+        return Ok(Completion::Normal);
+    }
+
+    let is_string = matches!(&evaluated, Value::Str(_));
+    let items: Vec<Value> = if is_string { Vec::new() } else { enumerate(&evaluated) };
+
+    if !is_string && items.is_empty() {
+        output.write(EMPTY_TABLEROW)?;
+        return Ok(Completion::Normal);
+    }
+
+    let mut start_index: i64 = match offset_expr {
+        Some(expr) => eval_tablerow_int_arg("offset", expr, ctx)?,
+        None => 0,
     };
-    let items = if empty_source {
-        Vec::new()
+
+    let mut items_before_first: i64 = 0;
+    if start_index < 0 {
+        items_before_first = -start_index;
+        start_index = 0;
+    }
+
+    let mut count: usize = if is_string {
+        1
     } else {
-        enumerate(&evaluated_source)
+        (items.len() as i64 - start_index).max(0) as usize
     };
 
-    if items.is_empty() {
-        return Ok(Completion::Normal);
-    }
-
-    let mut start_index: i64 = 0;
-    if let Some(offset) = offset {
-        start_index = eval_int_arg("offset", offset, ctx)?;
-    }
-    let mut count = (items.len() as i64 - start_index).max(0) as usize;
-    if let Some(limit) = limit {
-        let limit_value = eval_int_arg("limit", limit, ctx)?;
-        if limit_value >= 0 {
-            count = count.min(limit_value as usize);
+    if let Some(expr) = limit_expr {
+        let lim = eval_tablerow_int_arg("limit", expr, ctx)?;
+        if !is_string {
+            let effective = (lim - items_before_first).max(0) as usize;
+            count = count.min(effective);
         }
     }
+
+    if is_string {
+        start_index = 0;
+    }
+
     if count == 0 {
+        output.write(EMPTY_TABLEROW)?;
         return Ok(Completion::Normal);
     }
 
-    let mut col_count = count;
-    if let Some(cols) = cols {
-        let c = eval_int_arg("cols", cols, ctx)?;
-        if c <= 0 {
-            col_count = count;
-        } else {
-            col_count = c as usize;
-        }
-    }
-
-    let scope = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
-
-    let mut loop_data = TableRowData {
-        length: count,
-        col: 1,
-        col0: 0,
-        row: 1,
-        index: 0,
-        index0: 0,
-        rindex: 0,
-        rindex0: 0,
-        first: false,
-        last: false,
-        col_first: true,
-        col_last: col_count == 1,
+    let cols: i64 = match cols_expr {
+        Some(expr) => eval_tablerow_int_arg("cols", expr, ctx)?,
+        None => count as i64,
     };
 
-    output.write("<tr class=\"row1\">\n")?;
+    let scope_idx = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
+    let res: Result<()> = (|| {
+        output.write("<tr class=\"row1\">\n")?;
 
-    for iteration in 0..count {
-        ctx.increment_steps()?;
-        let item_index = start_index + iteration as i64;
-        let item = items
-            .get(item_index as usize)
-            .filter(|_| item_index >= 0)
-            .ok_or_else(out_of_range)?
-            .clone();
-        ctx.set_own(name, item);
+        let mut row: usize = 1;
+        let mut col: usize = 1;
 
-        loop_data.index = iteration;
-        loop_data.index0 = iteration;
-        loop_data.rindex = count - iteration;
-        loop_data.rindex0 = count - iteration - 1;
-        loop_data.first = iteration == 0;
-        loop_data.last = iteration == count - 1;
-        loop_data.col_first = loop_data.col == 1;
-        loop_data.col_last = loop_data.col == col_count;
-        ctx.set_own("tablerowloop", Value::TableRowLoop(Arc::new(loop_data.clone())));
+        for iteration in 0..count {
+            ctx.increment_steps()?;
 
-        output.write("<td class=\"col")?;
-        output.write(&loop_data.col.to_string())?;
-        output.write("\">")?;
+            let item = if is_string {
+                evaluated.clone()
+            } else {
+                items[start_index as usize + iteration].clone()
+            };
+            ctx.set_own(name, item);
 
-        let completion = render_block(texts, body, output, encoder, ctx, false)?;
-        output.write("</td>")?;
+            let col_last = cols > 0 && col == cols as usize;
+            let last = iteration == count - 1;
+            let loop_data = TableRowData {
+                length: count,
+                col,
+                col0: col - 1,
+                row,
+                index: iteration + 1,
+                index0: iteration,
+                rindex: count - iteration,
+                rindex0: count - iteration - 1,
+                first: iteration == 0,
+                last,
+                col_first: col == 1,
+                col_last,
+            };
+            ctx.set_own("tablerowloop", Value::TableRowLoop(Arc::new(loop_data)));
 
-        if completion == Completion::Break {
-            break;
+            output.write(&format!("<td class=\"col{col}\">"))?;
+
+            let completion = if ctx.has_pending_interrupts() {
+                render_pending_interrupts(texts, body, false, output, encoder, ctx)?
+            } else {
+                render_block(texts, body, output, encoder, ctx, false)?
+            };
+
+            output.write("</td>")?;
+
+            if completion == Completion::Break {
+                break;
+            }
+
+            if col_last && !last {
+                row += 1;
+                col = 1;
+                output.write(&format!("</tr>\n<tr class=\"row{row}\">"))?;
+            } else {
+                col += 1;
+            }
+
+            if completion == Completion::Continue {
+                continue;
+            }
         }
 
-        if loop_data.col_last && !loop_data.last {
-            output.write("</tr>\n<tr class=\"row")?;
-            output.write(&(loop_data.row + 1).to_string())?;
-            output.write("\">")?;
-        }
+        output.write("</tr>\n")?;
+        Ok(())
+    })();
+    ctx.exit_scope(scope_idx);
+    res?;
 
-        // Advance the cursor.
-        loop_data.col += 1;
-        if loop_data.col > col_count {
-            loop_data.col = 1;
-            loop_data.row += 1;
-        }
-
-        if completion == Completion::Continue {
-            continue;
-        }
-    }
-
-    output.write("</tr>\n")?;
-    ctx.exit_scope(scope);
-    Ok(Completion::Normal)
+    Ok(ctx.pop_interrupt().unwrap_or(Completion::Normal))
 }
 
-// ------------------------------------------------------------- include/render
+// ------------------------------------------------------------ include / render
 
+#[allow(clippy::too_many_arguments)]
 fn render_include(
-    _texts: &[TextSpan],
     template_expr: &Expression,
     with: Option<&Expression>,
     for_: Option<&Expression>,
@@ -719,76 +848,85 @@ fn render_include(
     ctx: &mut TemplateContext,
 ) -> Result<Completion> {
     ctx.increment_steps()?;
-    let path = eval(template_expr, ctx)?.to_string_value();
-    let (template, resolved) = load_template(ctx, &path)?;
-    let identifier = file_stem(&resolved);
 
-    let scope = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
+    if ctx.in_render_tag {
+        return Err(LiquidError::runtime(
+            "include usage is not allowed in this context",
+        ));
+    }
 
-    let completion = if let Some(with) = with {
-        let value = eval(with, ctx)?;
-        ctx.set_own(alias.unwrap_or(&identifier), value);
-        for (name, expr) in assigns {
-            let value = eval(expr, ctx)?;
-            ctx.set_own(name, value);
-        }
-        template.render_to(output, encoder, ctx)?
-    } else if !assigns.is_empty() {
-        for (name, expr) in assigns {
-            let value = eval(expr, ctx)?;
-            ctx.set_own(name, value);
-        }
-        template.render_to(output, encoder, ctx)?
-    } else if let Some(for_expr) = for_ {
-        let value = eval(for_expr, ctx)?;
-        let items = enumerate(&value);
-        let length = items.len();
+    let template_name = eval(template_expr, ctx)?.to_string_value();
+    let (template, resolved_path) = load_template(&template_name, ctx, false)?;
+    let identifier = file_stem(&resolved_path);
 
-        let base_loop = ForLoopData {
-            length,
-            index: 0,
-            index0: 0,
-            rindex: 0,
-            rindex0: 0,
-            first: false,
-            last: false,
-            identifier: String::new(),
-            source: String::new(),
-            parent: None,
-            is_render_loop: false,
+    let scope_idx = ctx.enter_scope(ScopeBehavior::WriteThrough)?;
+    let res: Result<Completion> = (|| {
+        // Value is evaluated before keyword arguments.
+        let evaluated_value = if let Some(expr) = with.or(for_) {
+            eval(expr, ctx)?
+        } else {
+            let var_name = if template_name.len() >= 7
+                && template_name[template_name.len() - 7..].eq_ignore_ascii_case(".liquid")
+            {
+                &template_name[..template_name.len() - 7]
+            } else {
+                &template_name
+            };
+            let v = ctx.get(var_name);
+            if v.is_nil() { Value::Nil } else { v }
         };
-        ctx.set_own("forloop", Value::ForLoop(Arc::new(base_loop.clone())));
 
-        for (i, item) in items.iter().enumerate() {
-            ctx.increment_steps()?;
-            ctx.set_own(alias.unwrap_or(&identifier), item.clone());
-            let mut updated = base_loop.clone();
-            updated.index = i + 1;
-            updated.index0 = i;
-            updated.rindex = length - i;
-            updated.rindex0 = length - i - 1;
-            updated.first = i == 0;
-            updated.last = i == length - 1;
-            ctx.set_own("forloop", Value::ForLoop(Arc::new(updated)));
-
-            let completion = template.render_to(output, encoder, ctx)?;
-            if completion == Completion::Break {
-                break;
-            }
+        // Keyword arguments are local to the include.
+        for (k, v_expr) in assigns {
+            let v = eval(v_expr, ctx)?;
+            ctx.set_own(k, v);
         }
-        Completion::Normal
-    } else {
-        template.render_to(output, encoder, ctx)?
-    };
 
-    ctx.exit_scope(scope);
-    Ok(completion)
+        // Bound variable replaces a keyword argument of the same name, even when nil.
+        let variable_name = alias.unwrap_or(&identifier);
+
+        // Only Value::Array is iterated (NOT Range, Dict, Str, Nil).
+        if !matches!(&evaluated_value, Value::Array(_)) {
+            ctx.set_own(variable_name, evaluated_value);
+            return render_include_body(&template, output, encoder, ctx);
+        }
+
+        let items = match evaluated_value {
+            Value::Array(items) => items,
+            _ => unreachable!(),
+        };
+
+        let mut result = Completion::Normal;
+        for item in items.iter() {
+            ctx.increment_steps()?;
+            if result != Completion::Normal {
+                ctx.push_interrupt(result);
+            }
+            ctx.set_own(variable_name, item.clone());
+            result = render_include_body(&template, output, encoder, ctx)?;
+        }
+        Ok(result)
+    })();
+    ctx.exit_scope(scope_idx);
+    res
+}
+
+fn render_include_body(
+    template: &Template,
+    output: &mut Output,
+    encoder: &dyn Encoder,
+    ctx: &mut TemplateContext,
+) -> Result<Completion> {
+    if ctx.has_pending_interrupts() {
+        render_pending_interrupts(&template.texts, &template.body, false, output, encoder, ctx)
+    } else {
+        render_statements(&template.texts, &template.body, output, encoder, ctx)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_render(
-    _texts: &[TextSpan],
-    name: &str,
+fn render_render_tag(
+    path: &str,
     with: Option<&Expression>,
     for_: Option<&Expression>,
     alias: Option<&str>,
@@ -798,85 +936,101 @@ fn render_render(
     ctx: &mut TemplateContext,
 ) -> Result<Completion> {
     ctx.increment_steps()?;
-    let (template, resolved) = load_template(ctx, name)?;
-    let identifier = file_stem(&resolved);
 
-    let with_value = match with {
-        Some(expr) => Some(eval(expr, ctx)?),
-        None => None,
-    };
-    let for_items = match for_ {
-        Some(expr) => Some(enumerate(&eval(expr, ctx)?)),
-        None => None,
-    };
+    let (template, resolved_path) = load_template(path, ctx, false)?;
+    let identifier = file_stem(&resolved_path);
 
-    // Named arguments are evaluated in the caller before the isolated scope.
-    let mut assigned_values = Vec::new();
-    for (name, expr) in assigns {
-        assigned_values.push((name.clone(), eval(expr, ctx)?));
-    }
+    let mut with_value: Option<Value> = None;
+    let mut list: Option<Vec<Value>> = None;
 
-    let scope = ctx.enter_scope(ScopeBehavior::Isolated)?;
-
-    if let Some(value) = with_value {
-        ctx.set(alias.unwrap_or(&identifier), value);
-        for (name, value) in &assigned_values {
-            ctx.set(name, value.clone());
+    if let Some(expr) = with {
+        with_value = Some(eval(expr, ctx)?);
+    } else if let Some(expr) = for_ {
+        let evaluated = eval(expr, ctx)?;
+        // Only collections (Array, Range, Dict) are looped over; other values render once like `with`.
+        if matches!(evaluated, Value::Array(_) | Value::Range(_) | Value::Dict(_)) {
+            list = Some(enumerate(&evaluated));
+        } else {
+            with_value = Some(evaluated);
         }
-        let completion = template.render_to(output, encoder, ctx)?;
-        ctx.exit_scope(scope);
-        return Ok(completion);
     }
 
-    if let Some(items) = for_items {
-        for (name, value) in &assigned_values {
-            ctx.set(name, value.clone());
+    // Evaluate keyword arguments in caller scope before entering isolated context.
+    let mut evaluated_assigns = Vec::with_capacity(assigns.len());
+    for (k, v_expr) in assigns {
+        evaluated_assigns.push((k.clone(), eval(v_expr, ctx)?));
+    }
+
+    let variable_name = alias.unwrap_or(&identifier);
+
+    match list {
+        None => {
+            let guard = ctx.enter_render_tag_scope()?;
+            let res: Result<()> = (|| {
+                for (k, v) in &evaluated_assigns {
+                    ctx.set(k, v.clone());
+                }
+                if let Some(ref val) = with_value {
+                    if !val.is_nil() {
+                        ctx.set(variable_name, val.clone());
+                    }
+                }
+                let _ = template.render_to(output, encoder, ctx)?;
+                Ok(())
+            })();
+            ctx.exit_render_tag_scope(guard);
+            res?;
         }
-        let length = items.len();
-        let loop_data = ForLoopData {
-            length,
-            index: 0,
-            index0: 0,
-            rindex: 0,
-            rindex0: 0,
-            first: false,
-            last: false,
-            identifier: String::new(),
-            source: String::new(),
-            parent: None,
-            is_render_loop: true,
-        };
-        ctx.set("forloop", Value::ForLoop(Arc::new(loop_data.clone())));
-
-        for (i, item) in items.iter().enumerate() {
-            ctx.increment_steps()?;
-            ctx.set(alias.unwrap_or(&identifier), item.clone());
-
-            let mut updated = loop_data.clone();
-            updated.index = i + 1;
-            updated.index0 = i;
-            updated.rindex = length - i;
-            updated.rindex0 = length - i - 1;
-            updated.first = i == 0;
-            updated.last = i == length - 1;
-            ctx.set("forloop", Value::ForLoop(Arc::new(updated)));
-
-            template.render_to(output, encoder, ctx)?;
+        Some(items) => {
+            let length = items.len();
+            for (i, item) in items.into_iter().enumerate() {
+                ctx.increment_steps()?;
+                let guard = ctx.enter_render_tag_scope()?;
+                let res: Result<()> = (|| {
+                    let loop_data = ForLoopData {
+                        length,
+                        index: i + 1,
+                        index0: i,
+                        rindex: length - i,
+                        rindex0: length - i - 1,
+                        first: i == 0,
+                        last: i == length - 1,
+                        identifier: String::new(),
+                        source: String::new(),
+                        parent: None,
+                        is_render_loop: true,
+                    };
+                    ctx.set("forloop", Value::ForLoop(Arc::new(loop_data)));
+                    for (k, v) in &evaluated_assigns {
+                        ctx.set(k, v.clone());
+                    }
+                    if !item.is_nil() {
+                        ctx.set(variable_name, item);
+                    }
+                    let _ = template.render_to(output, encoder, ctx)?;
+                    Ok(())
+                })();
+                ctx.exit_render_tag_scope(guard);
+                res?;
+            }
         }
-        ctx.exit_scope(scope);
-        return Ok(Completion::Normal);
     }
 
-    for (name, value) in &assigned_values {
-        ctx.set(name, value.clone());
-    }
-    let completion = template.render_to(output, encoder, ctx)?;
-    ctx.exit_scope(scope);
-    Ok(completion)
+    Ok(Completion::Normal)
 }
 
-fn load_template(ctx: &mut TemplateContext, path: &str) -> Result<(Arc<Template>, String)> {
-    if let Some(t) = ctx.loaded.borrow().get(path) {
+fn load_template(
+    path: &str,
+    ctx: &TemplateContext,
+    force_allow_functions: bool,
+) -> Result<(Arc<Template>, String)> {
+    let cache_key = if force_allow_functions {
+        format!("fn:{path}")
+    } else {
+        path.to_string()
+    };
+
+    if let Some(t) = ctx.loaded.borrow().get(&cache_key) {
         return Ok((t.0.clone(), t.1.clone()));
     }
 
@@ -885,27 +1039,32 @@ fn load_template(ctx: &mut TemplateContext, path: &str) -> Result<(Arc<Template>
         None => {
             return Err(LiquidError::runtime(format!(
                 "The template '{path}' was not found (no template loader configured)"
-            )))
+            )));
         }
     };
 
     let mut resolved = path.to_string();
     let mut source = loader.load(&resolved);
     if source.is_none() && !path.ends_with(".liquid") {
-        resolved = format!("{}.liquid", path);
+        resolved = format!("{path}.liquid");
         source = loader.load(&resolved);
     }
-    let source = source.ok_or_else(|| {
-        LiquidError::runtime(format!("The template '{path}' was not found"))
-    })?;
+    let source = source
+        .ok_or_else(|| LiquidError::runtime(format!("The template '{path}' was not found")))?;
 
-    let template = Template::parse(&source).map_err(|e| {
+    let mut parser_opts = ctx.options.parser_options();
+    if force_allow_functions {
+        parser_opts.allow_functions = true;
+    }
+
+    let template = Template::parse_with(&source, parser_opts).map_err(|e| {
         LiquidError::parse(format!("Failed to parse template '{resolved}'.\n{}", e.message))
     })?;
     let template = Arc::new(template);
-    ctx.loaded
-        .borrow_mut()
-        .insert(path.to_string(), crate::context::LoadedTemplate(template.clone(), resolved.clone()));
+    ctx.loaded.borrow_mut().insert(
+        cache_key,
+        crate::context::LoadedTemplate(template.clone(), resolved.clone()),
+    );
     Ok((template, resolved))
 }
 
@@ -917,33 +1076,15 @@ fn file_stem(path: &str) -> String {
     }
 }
 
-/// The dotted path of a member expression, used for `forloop.name` and the
-/// `offset: continue` cursor key.
-fn member_path(expr: &Expression) -> Option<String> {
-    if let Expression::Member(segments) = expr {
-        let mut parts = Vec::new();
-        for segment in segments {
-            match segment {
-                MemberSegment::Identifier(id) => parts.push(id.clone()),
-                MemberSegment::Indexer(_) => {}
-            }
-        }
-        if parts.is_empty() {
-            return None;
-        }
-        return Some(parts.join("."));
-    }
-    None
-}
-
 // -------------------------------------------------------------- enumeration
 
-/// `FluidValue.EnumerateAsync`: arrays yield their items, dictionaries yield
-/// `[key, value]` pairs, non-empty strings yield themselves, everything else
-/// is empty.
+/// `FluidValue.EnumerateAsync`: arrays yield items, ranges yield integers,
+/// dictionaries yield `[key, value]` pairs, non-empty strings yield themselves,
+/// everything else is empty.
 pub fn enumerate(value: &Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items.as_ref().clone(),
+        Value::Range(r) => r.to_vec(),
         Value::Dict(d) => d
             .iter()
             .map(|(k, v)| Value::array(vec![Value::str(k.clone()), v.clone()]))
@@ -954,26 +1095,54 @@ pub fn enumerate(value: &Value) -> Vec<Value> {
     }
 }
 
-/// The exception .NET raises when a loop reads outside its source.
-fn out_of_range() -> LiquidError {
-    LiquidError::runtime(
-        "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
-    )
+fn eval_for_int_arg(
+    name: &str,
+    expr: &Expression,
+    ctx: &mut TemplateContext,
+) -> Result<Option<i64>> {
+    let value = eval(expr, ctx)?;
+    if value.is_nil() {
+        return Ok(None);
+    }
+    match &value {
+        Value::Number(n) => Ok(Some(to_int32_saturated(n.to_decimal()) as i64)),
+        Value::BigNumber(bn) => {
+            let v = if bn.is_nan() {
+                0
+            } else if bn.is_negative() {
+                i32::MIN
+            } else {
+                i32::MAX
+            };
+            Ok(Some(v as i64))
+        }
+        Value::Str(s) => match try_parse_int32_saturated(&s.text) {
+            Some(v) => Ok(Some(v as i64)),
+            None => Err(LiquidError::runtime(format!("for: {name} is not a number"))),
+        },
+        _ => Err(LiquidError::runtime(format!("for: {name} must be a number"))),
+    }
 }
 
-/// Integer arguments for `for`/`tablerow` modifiers.
-fn eval_int_arg(name: &str, expr: &Expression, ctx: &mut TemplateContext) -> Result<i64> {
+fn eval_tablerow_int_arg(name: &str, expr: &Expression, ctx: &mut TemplateContext) -> Result<i64> {
     let value = eval(expr, ctx)?;
+    if value.is_nil() {
+        return Ok(0);
+    }
     match &value {
-        Value::Number(n) => Ok(n.to_i64()),
-        Value::Str(s) => {
-            let trimmed = s.text.trim();
-            match trimmed.parse::<i64>() {
-                Ok(v) => Ok(v),
-                Err(_) => Err(LiquidError::runtime(format!("for: {name} is not a number"))),
-            }
+        Value::Number(n) => Ok(to_int32_saturated(n.to_decimal().trunc()) as i64),
+        Value::BigNumber(bn) => {
+            let v = if bn.is_nan() {
+                0
+            } else if bn.is_negative() {
+                i32::MIN
+            } else {
+                i32::MAX
+            };
+            Ok(v as i64)
         }
-        _ => Err(LiquidError::runtime(format!("for: {name} must be a number"))),
+        Value::Str(_) => Ok(to_int32_saturated(value.to_number().to_decimal().trunc()) as i64),
+        _ => Err(LiquidError::runtime(format!("tablerow: {name} must be a number"))),
     }
 }
 
@@ -983,141 +1152,234 @@ pub fn eval(expr: &Expression, ctx: &mut TemplateContext) -> Result<Value> {
     match expr {
         Expression::Literal(v) => Ok(v.clone()),
 
+        Expression::EmptyLiteral => Ok(Value::Empty),
+        Expression::BlankLiteral => Ok(Value::Blank),
+
         Expression::Member(segments) => eval_member(segments, ctx),
 
-        Expression::Range(from, to) => {
-            let start = to_int(&eval(from, ctx)?);
-            let end = to_int(&eval(to, ctx)?);
-            let count = (end - start + 1).max(0) as usize;
-            ctx.ensure_collection_size(count)?;
-            let mut items = Vec::with_capacity(count);
-            for i in start..=end {
-                items.push(Value::int(i));
-            }
-            Ok(Value::array(items))
+        Expression::Range { from, to, .. } => {
+            let start_val = eval(from, ctx)?;
+            let end_val = eval(to, ctx)?;
+            let start = range_bound(&start_val)?;
+            let end = range_bound(&end_val)?;
+            create_range_value(start, end, ctx)
         }
 
         Expression::Filter { input, name, args } => {
-            let mut values = Vec::with_capacity(args.len());
+            let mut filter_args = FilterArgs::default();
             for arg in args {
-                values.push((arg.name.clone(), eval(&arg.expr, ctx)?));
+                let val = eval(&arg.expr, ctx)?;
+                filter_args.add_filter_arg(arg.name.clone(), val);
             }
             let input_value = eval(input, ctx)?;
-            let args = FilterArgs { items: values };
-            apply_filter(name, input_value, args, ctx)
+            apply_filter(name, input_value, filter_args, ctx)
         }
 
-        Expression::Binary { op, left, right } => {
-            // Both operands are always evaluated (no short-circuiting).
+        Expression::Binary { op, left, right } => eval_binary(op, left, right, ctx),
+    }
+}
+
+fn eval_binary(
+    op: &BinOp,
+    left: &Expression,
+    right: &Expression,
+    ctx: &mut TemplateContext,
+) -> Result<Value> {
+    match op {
+        // Short-circuiting `and` / `or` (Fluid v3 / Shopify Liquid parity).
+        BinOp::And => {
+            let left_value = eval(left, ctx)?;
+            if !left_value.to_bool() {
+                return Ok(Value::Binary(Arc::new(left_value), false));
+            }
+            let right_value = eval(right, ctx)?;
+            let res = right_value.to_bool();
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::Or => {
+            let left_value = eval(left, ctx)?;
+            if left_value.to_bool() {
+                return Ok(Value::Binary(Arc::new(left_value), true));
+            }
+            let right_value = eval(right, ctx)?;
+            let res = right_value.to_bool();
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::Equal => {
             let left_value = eval(left, ctx)?;
             let right_value = eval(right, ctx)?;
-            let result = match op {
-                BinOp::Equal => left_value.equals(&right_value),
-                BinOp::NotEqual => !left_value.equals(&right_value),
-                BinOp::And => left_value.to_bool() && right_value.to_bool(),
-                BinOp::Or => left_value.to_bool() || right_value.to_bool(),
-                BinOp::Contains => {
-                    if left_value.is_nil()
-                        || right_value.is_nil()
-                        || matches!(left_value, Value::Bool(false))
-                        || matches!(right_value, Value::Bool(false))
-                    {
-                        false
-                    } else {
-                        left_value.contains(&right_value)
-                    }
-                }
-                BinOp::StartsWith => left_value.starts_with(&right_value),
-                BinOp::EndsWith => left_value.ends_with(&right_value),
-                BinOp::GreaterThan { strict } | BinOp::LowerThan { strict } => {
-                    let greater = matches!(op, BinOp::GreaterThan { .. });
-                    if left_value.is_nil() || right_value.is_nil() {
-                        if *strict {
-                            false
-                        } else {
-                            left_value.is_nil() && right_value.is_nil()
-                        }
-                    } else {
-                        match left_value.compare(&right_value, greater)? {
-                            Some(order) => {
-                                let target = if greater {
-                                    CmpOrdering::Greater
-                                } else {
-                                    CmpOrdering::Less
-                                };
-                                if *strict {
-                                    order == target
-                                } else {
-                                    order == target || order == CmpOrdering::Equal
-                                }
-                            }
-                            None => {
-                                // Unorderable pair: renders as nil and is falsy.
-                                return Ok(Value::Binary(Arc::new(Value::Nil), false));
-                            }
-                        }
-                    }
-                }
+            let res = if left.is_promoted_keyword() && right.is_promoted_keyword() {
+                false
+            } else {
+                left_value.equals(&right_value)
             };
-            Ok(Value::Binary(Arc::new(left_value), result))
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::NotEqual => {
+            let left_value = eval(left, ctx)?;
+            let right_value = eval(right, ctx)?;
+            let res = if left.is_promoted_keyword() && right.is_promoted_keyword() {
+                true
+            } else {
+                !left_value.equals(&right_value)
+            };
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::Contains => {
+            let left_value = eval(left, ctx)?;
+            let right_value = eval(right, ctx)?;
+            let res = if right.is_promoted_keyword() {
+                if left.is_promoted_keyword() {
+                    false
+                } else {
+                    matches!(left_value, Value::Str(_) | Value::Blank | Value::Empty)
+                }
+            } else if left_value.is_nil()
+                || right_value.is_nil()
+                || matches!(left_value, Value::Bool(false))
+                || matches!(right_value, Value::Bool(false))
+            {
+                false
+            } else {
+                left_value.contains(&right_value)
+            };
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::StartsWith => {
+            let left_value = eval(left, ctx)?;
+            let right_value = eval(right, ctx)?;
+            let res = left_value.starts_with(&right_value);
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::EndsWith => {
+            let left_value = eval(left, ctx)?;
+            let right_value = eval(right, ctx)?;
+            let res = left_value.ends_with(&right_value);
+            Ok(Value::Binary(Arc::new(left_value), res))
+        }
+        BinOp::GreaterThan { strict } | BinOp::LowerThan { strict } => {
+            let left_value = eval(left, ctx)?;
+            let right_value = eval(right, ctx)?;
+            let greater = matches!(op, BinOp::GreaterThan { .. });
+            match left_value.compare(&right_value)? {
+                Some(order) => {
+                    let target = if greater { CmpOrdering::Greater } else { CmpOrdering::Less };
+                    let res = if *strict {
+                        order == target
+                    } else {
+                        order == target || order == CmpOrdering::Equal
+                    };
+                    Ok(Value::Binary(Arc::new(left_value), res))
+                }
+                None => Ok(Value::Binary(Arc::new(Value::Nil), false)),
+            }
         }
     }
 }
 
-fn eval_member(segments: &[MemberSegment], ctx: &mut TemplateContext) -> Result<Value> {
-    // First segment resolves through the scope chain. `IdentifierSegment`
-    // falls back to the increment/decrement counter when the scope value is
-    // nil-ish; otherwise a nil value stops the chain immediately (there is no
-    // model in this port, matching `TemplateContext.Model == NilValue`).
-    let (value, continue_chain) = match &segments[0] {
-        MemberSegment::Identifier(name) => {
-            let value = ctx.get(name);
-            if value.is_nil() {
-                let incdec = ctx.get(&format!("{}{}", INCDEC_PREFIX, name));
-                if !incdec.is_nil() {
-                    (incdec, true)
-                } else {
-                    (value, false)
-                }
-            } else {
-                (value, true)
-            }
+fn range_bound(value: &Value) -> Result<i64> {
+    match value {
+        Value::Nil | Value::Undefined | Value::Empty | Value::Blank => Ok(0),
+        Value::Str(_) => {
+            let n = value.to_number().to_decimal().trunc();
+            check_range_bound(n, value)
         }
+        Value::Number(n) if n.is_integer() => check_range_bound(n.to_decimal(), value),
+        Value::BigNumber(bn) if bn.is_integral() => Err(LiquidError::runtime(format!(
+            "The range bound {} is out of range.",
+            value.to_string_value()
+        ))),
+        _ => Err(LiquidError::runtime(format!(
+            "Invalid integer '{}' in range expression.",
+            value.to_string_value()
+        ))),
+    }
+}
+
+fn check_range_bound(number: Decimal, value: &Value) -> Result<i64> {
+    if number > Decimal::from(i64::MAX) || number < Decimal::from(i64::MIN) {
+        return Err(LiquidError::runtime(format!(
+            "The range bound {} is out of range.",
+            value.to_string_value()
+        )));
+    }
+    Ok(number.to_i64().unwrap_or(0))
+}
+
+fn create_range_value(start: i64, end: i64, ctx: &TemplateContext) -> Result<Value> {
+    let length: i128 = if end < start {
+        0
+    } else {
+        (end as i128) - (start as i128) + 1
+    };
+    let capped = length.min(usize::MAX as i128) as usize;
+    ctx.ensure_collection_size(capped)?;
+    if length > i32::MAX as i128 {
+        return Err(LiquidError::runtime(format!(
+            "The range ({start}..{end}) has too many items."
+        )));
+    }
+    Ok(Value::Range(RangeData::new(start, end)?))
+}
+
+fn eval_member(segments: &[MemberSegment], ctx: &mut TemplateContext) -> Result<Value> {
+    let first = match &segments[0] {
+        MemberSegment::Identifier(name) => ctx.get_identifier(name),
         MemberSegment::Indexer(expr) => {
             let key = eval(expr, ctx)?.to_string_value();
-            let value = ctx.get(&key);
-            if value.is_nil() {
-                let incdec = ctx.get(&format!("{}{}", INCDEC_PREFIX, key));
-                if !incdec.is_nil() {
-                    (incdec, true)
-                } else {
-                    (value, false)
-                }
-            } else {
-                (value, true)
-            }
+            ctx.get_identifier(&key)
         }
+        MemberSegment::Call(_) => Value::Nil,
     };
 
-    if !continue_chain {
+    if first.is_nil() {
         if ctx.options.strict_variables {
             return Err(LiquidError::runtime(format!(
                 "Undefined variable '{}'",
                 segment_name(&segments[0])
             )));
         }
-        return Ok(value);
+        return Ok(first);
     }
 
-    let mut current = value;
+    let mut current = first;
     for segment in &segments[1..] {
         current = match segment {
-            MemberSegment::Identifier(name) => current.get_member(name),
+            MemberSegment::Identifier(name) => match &current {
+                Value::SelfRef(frame_id) => ctx.get_self_member(*frame_id, name),
+                _ => current.get_member(name),
+            },
             MemberSegment::Indexer(expr) => {
-                let index = eval(expr, ctx)?;
-                current.get_index(&index)?
+                // Variable lookup finds nothing in a number (`IndexerSegment.cs`).
+                if matches!(current, Value::Number(_) | Value::BigNumber(_)) {
+                    Value::Nil
+                } else {
+                    let index = eval(expr, ctx)?;
+                    match &current {
+                        Value::SelfRef(frame_id) => {
+                            if matches!(index, Value::Str(_)) {
+                                ctx.get_self_member(*frame_id, &index.to_string_value())
+                            } else {
+                                Value::Nil
+                            }
+                        }
+                        _ => current.get_index(&index)?,
+                    }
+                }
+            }
+            MemberSegment::Call(arg_exprs) => {
+                let mut fn_args = FilterArgs::default();
+                for arg in arg_exprs {
+                    let val = eval(&arg.expr, ctx)?;
+                    fn_args.add_function_arg(arg.name.clone(), val);
+                }
+                match &current {
+                    Value::Function(func) => invoke_function(func, &fn_args, ctx)?,
+                    _ => Value::Nil,
+                }
             }
         };
+
         if current.is_nil() {
             if ctx.options.strict_variables {
                 return Err(LiquidError::runtime(format!(
@@ -1128,13 +1390,51 @@ fn eval_member(segments: &[MemberSegment], ctx: &mut TemplateContext) -> Result<
             return Ok(current);
         }
     }
+
     Ok(current)
+}
+
+fn invoke_function(
+    func: &FunctionData,
+    args: &FilterArgs,
+    ctx: &mut TemplateContext,
+) -> Result<Value> {
+    ctx.increment_steps()?;
+    match func {
+        FunctionData::Native(f) => f(args, ctx),
+        FunctionData::Macro { params, statements, texts } => {
+            let scope_idx = ctx.enter_scope(ScopeBehavior::Local)?;
+            let res: Result<Value> = (|| {
+                for (k, v) in params {
+                    ctx.set(k, v.clone());
+                }
+
+                let positional_count = args.positional_count();
+                for (i, (param_name, _)) in params.iter().enumerate() {
+                    if args.has_named(param_name) {
+                        let val = args.named(param_name).unwrap_or(Value::Nil);
+                        ctx.set(param_name, val);
+                    } else if i < positional_count {
+                        ctx.set(param_name, args.at(i));
+                    }
+                }
+
+                let mut macro_output = Output::new(ctx.options.max_output_size);
+                let _ =
+                    render_statements(texts, statements, &mut macro_output, &IdentityEncoder, ctx)?;
+                Ok(Value::raw_str(macro_output.into_string()))
+            })();
+            ctx.exit_scope(scope_idx);
+            res
+        }
+    }
 }
 
 fn segment_name(segment: &MemberSegment) -> String {
     match segment {
         MemberSegment::Identifier(name) => name.clone(),
         MemberSegment::Indexer(_) => "[index]".to_string(),
+        MemberSegment::Call(_) => "()".to_string(),
     }
 }
 
@@ -1160,15 +1460,14 @@ fn apply_filter(
 /// `format_date`, `time_zone`).
 pub fn parse_date_input(value: &Value) -> Option<DateValue> {
     match value {
-        Value::Date(dt) => Some(*dt),
+        Value::Date(dt) | Value::DateZoned(dt, _) => Some(*dt),
         Value::Str(s) => crate::filters::date::parse_date_string(&s.text),
         _ => None,
     }
 }
 
-/// `Convert.ToInt32`-style cast used by range endpoints.
+/// `Convert.ToInt32`-style cast used by legacy helpers.
 pub fn to_int(value: &Value) -> i64 {
-    use rust_decimal::prelude::ToPrimitive;
     let n = value.to_number().to_decimal();
     n.round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointNearestEven)
         .to_i64()

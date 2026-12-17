@@ -65,14 +65,19 @@ impl Kind {
 fn kind_of(value: &Value) -> Kind {
     match value {
         // The engine's `json` filter maps the loop helpers to `null`.
-        Value::Nil | Value::Undefined | Value::ForLoop(_) | Value::TableRowLoop(_) => Kind::Null,
+        Value::Nil
+        | Value::Undefined
+        | Value::ForLoop(_)
+        | Value::TableRowLoop(_)
+        | Value::SelfRef(_)
+        | Value::Function(_) => Kind::Null,
         // `BlankValue.ToObjectValue()` / `EmptyValue.ToObjectValue()` are "".
         Value::Blank | Value::Empty => Kind::Str,
         Value::Bool(_) => Kind::Boolean,
-        Value::Number(_) => Kind::Number,
+        Value::Number(_) | Value::BigNumber(_) => Kind::Number,
         // `JsonSerializer.Serialize(DateTime)` produces an ISO string.
-        Value::Str(_) | Value::Date(_) => Kind::Str,
-        Value::Array(_) => Kind::Array,
+        Value::Str(_) | Value::Date(_) | Value::DateZoned(_, _) => Kind::Str,
+        Value::Array(_) | Value::Range(_) => Kind::Array,
         Value::Dict(_) => Kind::Object,
         Value::Binary(left, _) => kind_of(left),
     }
@@ -600,14 +605,20 @@ fn date_text(value: &crate::value::DateValue) -> String {
 
 fn scalar_text(value: &Value) -> String {
     match value {
-        Value::Nil | Value::Undefined | Value::ForLoop(_) | Value::TableRowLoop(_) => String::new(),
+        Value::Nil
+        | Value::Undefined
+        | Value::ForLoop(_)
+        | Value::TableRowLoop(_)
+        | Value::SelfRef(_)
+        | Value::Function(_) => String::new(),
         Value::Blank | Value::Empty => String::new(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Number(n) => n.to_string_value(),
+        Value::BigNumber(bn) => bn.render(),
         Value::Str(s) => escape_text(&ascii_lossy(&s.text)),
-        Value::Date(dt) => escape_text(&date_text(dt)),
+        Value::Date(dt) | Value::DateZoned(dt, _) => escape_text(&date_text(dt)),
         Value::Binary(left, _) => scalar_text(left),
-        Value::Array(_) | Value::Dict(_) => String::new(),
+        Value::Array(_) | Value::Range(_) | Value::Dict(_) => String::new(),
     }
 }
 

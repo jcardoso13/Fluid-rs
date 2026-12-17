@@ -4,10 +4,10 @@
 //! explicitly, like the reference `DataFilters.RegisterFilters(options)`:
 //!
 //! ```
-//! use liquid_rust::{Template, TemplateContext, TemplateOptions, Value};
+//! use fluid_rs::{Template, TemplateContext, TemplateOptions, Value};
 //!
 //! let mut options = TemplateOptions::default();
-//! liquid_rust::extra_filters::register_filters(&mut options);
+//! fluid_rs::extra_filters::register_filters(&mut options);
 //!
 //! let template = Template::parse("{{ 'ab' | padleft: 5, '*' }}").unwrap();
 //! let mut context = TemplateContext::new(&options);

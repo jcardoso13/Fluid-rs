@@ -4,7 +4,7 @@
 //! Regenerate goldens with `tests/gen_expected.sh` (requires the oracle build
 //! in /tmp/opencode/oracle).
 
-use liquid_rust::{FileSystemLoader, Template, TemplateContext, TemplateOptions, Value};
+use fluid_rs::{FileSystemLoader, Template, TemplateContext, TemplateOptions, Value};
 use std::path::PathBuf;
 
 fn cases_dir() -> PathBuf {
@@ -19,7 +19,7 @@ fn load_context(name: &str) -> Value {
         cases_dir().join("default.json")
     };
     let text = std::fs::read_to_string(&path).expect("context file");
-    liquid_rust::from_json(&serde_json::from_str(&text).expect("valid JSON"))
+    fluid_rs::from_json(&serde_json::from_str(&text).expect("valid JSON"))
 }
 
 #[test]

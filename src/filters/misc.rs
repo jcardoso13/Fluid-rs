@@ -1,130 +1,159 @@
-//! Misc filters (`MiscFilters.cs`): default, date, escape, encoding, hashing...
+//! Misc filters (`MiscFilters.cs`), Fluid v3 parity: `default`, `date`,
+//! `format_date`, `time_zone`, `raw`, `compact`, `url_encode`/`url_decode`,
+//! `base64_*`, `strip_html`, `escape`/`h`/`escape_once`, `handle`/`handleize`,
+//! `json`, `format_number`, `format_string`, and cryptographic hashes.
 
-use super::date::format_strftime;
-use super::{arity, create_string_value, is_defaultable, FilterRegistry};
+use super::array::{enumerate_input, get_property, is_indexable};
+use super::date::{format_strftime, format_strftime_zoned, try_get_date_time_input};
+use super::{arity, is_defaultable, FilterRegistry};
+use crate::bigint::BigNumber;
 use crate::error::LiquidError;
-use crate::output::html_decode;
 use crate::value::Value;
 use chrono_tz::Tz;
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
+use rust_decimal::Decimal;
 use sha1::Sha1;
 use sha2::Sha256;
 
 pub fn register(registry: &mut FilterRegistry) {
     registry.register("default", |input, args, _ctx| {
-        let allow_false = args
-            .named("allow_false")
-            .map(|v| v.to_bool())
-            .unwrap_or(false);
+        arity("default", args, 0, 2)?;
         if args.is_empty() {
-            return Ok(if is_defaultable(input, allow_false) {
+            return Ok(if is_defaultable(input, false) {
                 Value::str("")
             } else {
                 input.clone()
             });
         }
+        let allow_false = args
+            .named("allow_false")
+            .map(|v| v.to_bool())
+            .unwrap_or(false);
         if is_defaultable(input, allow_false) {
-            Ok(args.at(0))
+            Ok(args.first_positional())
         } else {
             Ok(input.clone())
         }
     });
 
-    registry.register("date", |input, args, _ctx| {
+    registry.register("date", |input, args, ctx| {
         arity("date", args, 0, 1)?;
-        let Some(date) = super::super::render::parse_date_input(input) else {
-            // Unparseable input is returned unchanged.
+        // Like Liquid, an explicit empty/nil format argument returns the input unchanged.
+        if args.count() > 0 && args.at(0).to_string_value().is_empty() {
+            return Ok(input.clone());
+        }
+        let Some((date, zone)) = try_get_date_time_input(input, ctx) else {
             return Ok(input.clone());
         };
-        if args.is_empty() || matches!(args.at(0), Value::Nil) {
+        if args.is_empty() || args.at(0).is_nil() {
             return Ok(Value::date(date));
         }
         let format = args.at(0).to_string_value();
-        Ok(create_string_value(input, format_strftime(&date, &format)))
+        let formatted = format_strftime_zoned(
+            &date,
+            zone,
+            &format,
+            ctx.options.time_zone.unwrap_or(Tz::UTC),
+        )?;
+        Ok(Value::str(formatted))
     });
 
-    registry.register("format_date", |input, args, _ctx| {
-        if args.is_empty() || matches!(args.at(0), Value::Nil) {
-            return Ok(Value::Nil);
-        }
-        let Some(date) = super::super::render::parse_date_input(input) else {
+    registry.register("format_date", |input, args, ctx| {
+        arity("format_date", args, 0, 2)?;
+        let Some((date, _)) = try_get_date_time_input(input, ctx) else {
             return Ok(Value::Nil);
         };
+        if args.is_empty() || args.at(0).is_nil() {
+            return Ok(Value::Nil);
+        }
         let format = args.at(0).to_string_value();
         Ok(Value::str(format_dotnet_date(&date, &format)))
     });
 
-    registry.register("time_zone", |input, args, _ctx| {
-        if args.is_empty() || matches!(args.at(0), Value::Nil) {
-            return Ok(Value::Nil);
-        }
-        let Some(date) = super::super::render::parse_date_input(input) else {
+    registry.register("time_zone", |input, args, ctx| {
+        arity("timezone", args, 0, 1)?;
+        let Some((date, _)) = try_get_date_time_input(input, ctx) else {
             return Ok(Value::Nil);
         };
+        if args.is_empty() || args.at(0).is_nil() {
+            return Ok(Value::Nil);
+        }
         let zone = args.at(0).to_string_value();
         if zone.eq_ignore_ascii_case("local") {
-            return Ok(Value::date(date));
+            let tz = ctx.options.time_zone.unwrap_or(Tz::UTC);
+            let converted = date.with_timezone(&tz).fixed_offset();
+            return Ok(Value::DateZoned(converted, crate::value::DateTimeZone::Zone(tz)));
         }
         match zone.parse::<Tz>() {
             Ok(tz) => {
                 let converted = date.with_timezone(&tz).fixed_offset();
-                Ok(Value::date(converted))
+                Ok(Value::DateZoned(converted, crate::value::DateTimeZone::Zone(tz)))
             }
             // Unknown/invalid zones return the date unconverted.
             Err(_) => Ok(Value::date(date)),
         }
     });
 
-    registry.register("raw", |input, _args, _ctx| {
+    registry.register("raw", |input, args, _ctx| {
+        arity("raw", args, 0, 0)?;
         Ok(Value::raw_str(input.to_string_value()))
     });
 
-    registry.register("compact", |input, args, _ctx| {
+    registry.register("compact", |input, args, ctx| {
         arity("compact", args, 0, 1)?;
-        let items = match input {
-            Value::Array(items) => items.as_ref().clone(),
-            Value::Nil | Value::Undefined => return Ok(Value::empty_array()),
-            other => vec![other.clone()],
-        };
-        let property = if args.count() >= 1 {
-            Some(args.at(0))
-        } else {
-            None
-        };
-        let out: Vec<Value> = items
-            .into_iter()
-            .filter(|item| {
+        let member = args.at(0);
+        let is_array_like = matches!(input, Value::Array(_) | Value::Range(_));
+        if !is_array_like && member.is_nil() {
+            return Ok(if input.is_nil() {
+                Value::empty_array()
+            } else {
+                Value::array(vec![input.clone()])
+            });
+        }
+
+        let items = enumerate_input(input, ctx)?;
+        let mut out = Vec::new();
+        for item in items {
+            if member.is_nil() {
                 if item.is_nil() {
-                    return false;
+                    continue;
                 }
-                if let Some(prop) = &property {
-                    let value = item.get_member(&prop.to_string_value());
-                    return !value.is_nil();
-                }
-                true
-            })
-            .collect();
+            } else if !is_indexable(&item) {
+                return Ok(Value::Nil);
+            } else if get_property(&item, &member)?.is_nil() {
+                continue;
+            }
+            out.push(item);
+        }
         Ok(Value::array(out))
     });
 
     registry.register("url_encode", |input, args, _ctx| {
         arity("url_encode", args, 0, 0)?;
-        Ok(create_string_value(input, url_encode(&input.to_string_value())))
+        if input.is_nil() {
+            return Ok(Value::Nil);
+        }
+        Ok(Value::str(url_encode(&input.to_string_value())))
     });
 
     registry.register("url_decode", |input, args, _ctx| {
         arity("url_decode", args, 0, 0)?;
-        Ok(create_string_value(input, url_decode(&input.to_string_value())))
+        if input.is_nil() {
+            return Ok(Value::Nil);
+        }
+        Ok(Value::str(url_decode(&input.to_string_value())))
     });
 
-    registry.register("base64_encode", |input, args, _ctx| {
+    registry.register("base64_encode", |input, args, ctx| {
         arity("base64_encode", args, 0, 0)?;
         let s = input.to_string_value();
         if s.is_empty() {
             return Ok(Value::str(""));
         }
-        Ok(Value::str(base64_encode(s.as_bytes(), true)))
+        let bytes = s.as_bytes();
+        ctx.ensure_output_size(4 * bytes.len().div_ceil(3))?;
+        Ok(Value::str(base64_encode(bytes, true)))
     });
 
     registry.register("base64_decode", |input, args, _ctx| {
@@ -136,21 +165,22 @@ pub fn register(registry: &mut FilterRegistry) {
         match base64_decode(&s, true) {
             Some(bytes) => Ok(Value::str(String::from_utf8_lossy(&bytes).to_string())),
             None => Err(LiquidError::runtime(
-                "The input is not a valid Base-64 string as it contains a non-base 64 character, more than two padding characters, or an illegal character among the padding characters.",
+                "invalid base64 provided to base64_decode",
             )),
         }
     });
 
-    registry.register("base64_url_safe_encode", |input, args, _ctx| {
+    registry.register("base64_url_safe_encode", |input, args, ctx| {
         arity("base64_url_safe_encode", args, 0, 0)?;
         let s = input.to_string_value();
         if s.is_empty() {
             return Ok(Value::str(""));
         }
-        let encoded = base64_encode(s.as_bytes(), true)
+        let bytes = s.as_bytes();
+        ctx.ensure_output_size((4 * bytes.len() + 2) / 3)?;
+        let encoded = base64_encode(bytes, true)
             .replace('+', "-")
             .replace('/', "_");
-        // Padding is stripped.
         Ok(Value::str(encoded.trim_end_matches('=').to_string()))
     });
 
@@ -172,7 +202,7 @@ pub fn register(registry: &mut FilterRegistry) {
             3 => "=",
             _ => return Ok(Value::str("")),
         };
-        let padded = format!("{}{}", restored, padding);
+        let padded = format!("{restored}{padding}");
         match base64_decode(&padded, true) {
             Some(bytes) => Ok(Value::str(String::from_utf8_lossy(&bytes).to_string())),
             None => Ok(Value::str("")),
@@ -182,15 +212,27 @@ pub fn register(registry: &mut FilterRegistry) {
     registry.register("strip_html", |input, args, _ctx| {
         arity("strip_html", args, 0, 0)?;
         let s = input.to_string_value();
-        if s.is_empty() {
-            return Ok(Value::str(""));
+        if s.is_empty() || !s.contains('<') {
+            return Ok(Value::str(s));
         }
-        Ok(create_string_value(input, strip_html(&s)))
+        Ok(Value::str(strip_html(&s)))
     });
 
     registry.register("escape", |input, args, _ctx| {
         arity("escape", args, 0, 0)?;
-        Ok(Value::raw_str(html_encode(&input.to_string_value())))
+        if input.is_nil() {
+            return Ok(Value::Nil);
+        }
+        Ok(Value::raw_str(escape_html(&input.to_string_value(), false)))
+    });
+
+    // `h` is Liquid/Fluid v3's standard alias for `escape`.
+    registry.register("h", |input, args, _ctx| {
+        arity("escape", args, 0, 0)?;
+        if input.is_nil() {
+            return Ok(Value::Nil);
+        }
+        Ok(Value::raw_str(escape_html(&input.to_string_value(), false)))
     });
 
     registry.register("escape_once", |input, args, _ctx| {
@@ -200,18 +242,17 @@ pub fn register(registry: &mut FilterRegistry) {
                 args.count()
             )));
         }
-        let decoded = html_decode(&input.to_string_value());
-        Ok(Value::raw_str(html_encode(&decoded)))
+        Ok(Value::raw_str(escape_html(&input.to_string_value(), true)))
     });
 
     registry.register("handle", |input, args, _ctx| {
-        arity("handle", args, 0, 0)?;
-        Ok(create_string_value(input, handleize(&input.to_string_value())))
+        arity("handleize", args, 0, 0)?;
+        Ok(Value::str(handleize(&input.to_string_value())))
     });
 
     registry.register("handleize", |input, args, _ctx| {
         arity("handleize", args, 0, 0)?;
-        Ok(create_string_value(input, handleize(&input.to_string_value())))
+        Ok(Value::str(handleize(&input.to_string_value())))
     });
 
     registry.register("json", |input, _args, ctx| {
@@ -219,7 +260,7 @@ pub fn register(registry: &mut FilterRegistry) {
     });
 
     registry.register("format_number", |input, args, _ctx| {
-        if args.is_empty() || matches!(args.at(0), Value::Nil) {
+        if args.is_empty() || args.at(0).is_nil() {
             return Ok(Value::Nil);
         }
         let format = args.at(0).to_string_value();
@@ -231,30 +272,31 @@ pub fn register(registry: &mut FilterRegistry) {
             return Ok(Value::Nil);
         }
         let format = input.to_string_value();
-        let values: Vec<String> =
-            args.items.iter().map(|(_, v)| v.to_string_value()).collect();
+        let values: Vec<String> = args
+            .items
+            .iter()
+            .filter(|(name, _)| name.as_deref() != Some("culture"))
+            .map(|(_, v)| v.to_string_value())
+            .collect();
         match composite_format(&format, &values) {
             Some(out) => Ok(Value::str(out)),
-            None => Err(LiquidError::runtime("Input string was not in a correct format.")),
+            None => Err(LiquidError::runtime(
+                "Input string was not in a correct format.",
+            )),
         }
     });
 
     registry.register("md5", |input, args, _ctx| {
         arity("md5", args, 0, 0)?;
         let s = input.to_string_value();
-        if s.is_empty() {
-            return Ok(Value::str(""));
-        }
         let mut hasher = Md5::new();
         hasher.update(s.as_bytes());
         Ok(Value::str(hex_lower(&hasher.finalize())))
     });
 
-    registry.register("sha1", |input, _args, _ctx| {
+    registry.register("sha1", |input, args, _ctx| {
+        arity("sha1", args, 0, 0)?;
         let s = input.to_string_value();
-        if s.is_empty() {
-            return Ok(Value::str(""));
-        }
         let mut hasher = Sha1::new();
         hasher.update(s.as_bytes());
         Ok(Value::str(hex_lower(&hasher.finalize())))
@@ -263,31 +305,24 @@ pub fn register(registry: &mut FilterRegistry) {
     registry.register("sha256", |input, args, _ctx| {
         arity("sha256", args, 0, 0)?;
         let s = input.to_string_value();
-        if s.is_empty() {
-            return Ok(Value::str(""));
-        }
         let mut hasher = Sha256::new();
         hasher.update(s.as_bytes());
         Ok(Value::str(hex_lower(&hasher.finalize())))
     });
 
     registry.register("hmac_sha1", |input, args, _ctx| {
-        let key = args.at(0);
-        if input.is_nil() || key.is_nil() {
-            return Ok(Value::str(""));
-        }
-        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key.to_string_value().as_bytes())
+        arity("hmac_sha1", args, 1, 1)?;
+        let key = args.at(0).to_string_value();
+        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key.as_bytes())
             .expect("HMAC accepts any key length");
         mac.update(input.to_string_value().as_bytes());
         Ok(Value::str(hex_lower(&mac.finalize().into_bytes())))
     });
 
     registry.register("hmac_sha256", |input, args, _ctx| {
-        let key = args.at(0);
-        if input.is_nil() || key.is_nil() {
-            return Ok(Value::str(""));
-        }
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.to_string_value().as_bytes())
+        arity("hmac_sha256", args, 1, 1)?;
+        let key = args.at(0).to_string_value();
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
             .expect("HMAC accepts any key length");
         mac.update(input.to_string_value().as_bytes());
         Ok(Value::str(hex_lower(&mac.finalize().into_bytes())))
@@ -295,97 +330,139 @@ pub fn register(registry: &mut FilterRegistry) {
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ----------------------------------------------------------------- HTML
 
-/// `WebUtility.HtmlEncode`.
+/// `CGI.escapeHTML` (`escape` / `h`).
 pub fn html_encode(input: &str) -> String {
+    escape_html(input, false)
+}
+
+/// Escapes `&`, `<`, `>`, `"`, `'` like Fluid v3 `MiscFilters.EscapeHtml`.
+/// When `once` is true, `&` starting a named (`&name;`) or decimal (`&#123;`)
+/// character reference is preserved.
+fn escape_html(input: &str, once: bool) -> String {
     let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'&' if !once || !is_character_reference(&input[i + 1..]) => {
+                out.push_str("&amp;");
+                i += 1;
+            }
+            b'<' => {
+                out.push_str("&lt;");
+                i += 1;
+            }
+            b'>' => {
+                out.push_str("&gt;");
+                i += 1;
+            }
+            b'"' => {
+                out.push_str("&quot;");
+                i += 1;
+            }
+            b'\'' => {
+                out.push_str("&#39;");
+                i += 1;
+            }
+            _ => {
+                let c = input[i..].chars().next().unwrap();
+                out.push(c);
+                i += c.len_utf8();
+            }
         }
     }
     out
 }
 
-/// `strip_html`: removes tags; `<script>`/`<style>` blocks are removed with
-/// their content; an unclosed `<` discards the rest of the string.
-fn strip_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
+fn is_character_reference(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let numeric = bytes[0] == b'#';
+    let start = if numeric { 1 } else { 0 };
+    let mut i = start;
+    while i < bytes.len() {
+        let ok = if numeric {
+            bytes[i].is_ascii_digit()
+        } else {
+            bytes[i].is_ascii_alphabetic()
+        };
+        if !ok {
+            break;
+        }
+        i += 1;
+    }
+    i > start && i < bytes.len() && bytes[i] == b';'
+}
+
+/// Fluid v3 `strip_html`: pass 1 removes case-sensitive `<script...</script>`,
+/// `<!--...-->`, and `<style...</style>` blocks (shortest match); pass 2 removes
+/// any `<...>` tag. A `<` without a later `>` is kept.
+fn strip_html(html: &str) -> String {
+    fn find_block_end(html: &str, start: usize, open: &str, close: &str) -> Option<usize> {
+        if !html[start..].starts_with(open) {
+            return None;
+        }
+        let search_from = start + open.len();
+        html[search_from..]
+            .find(close)
+            .map(|rel| search_from + rel + close.len())
+    }
+
+    let mut without_blocks = String::with_capacity(html.len());
     let mut i = 0;
-    'scan: while i < bytes.len() {
-        if bytes[i] == b'<' {
-            // Detect <script>/<style> blocks.
-            let lower = input[i..].to_lowercase();
-            for tag in ["script", "style"] {
-                let open = format!("<{}", tag);
-                if lower.starts_with(&open) {
-                    let after = i + open.len();
-                    let is_boundary = input[after..]
-                        .chars()
-                        .next()
-                        .map(|c| c.is_whitespace() || c == '>')
-                        .unwrap_or(false);
-                    if is_boundary {
-                        let close = format!("</{}", tag);
-                        match lower.find(&close) {
-                            Some(pos) => {
-                                let close_start = i + pos;
-                                match input[close_start..].find('>') {
-                                    Some(end) => {
-                                        i = close_start + end + 1;
-                                        continue 'scan;
-                                    }
-                                    None => return out,
-                                }
-                            }
-                            None => return out,
-                        }
-                    }
-                }
-            }
-            // Regular tag: skip to '>'.
-            match input[i..].find('>') {
-                Some(pos) => {
-                    i += pos + 1;
-                    continue 'scan;
-                }
-                None => return out,
+    while i < html.len() {
+        let b = html.as_bytes()[i];
+        if b == b'<' {
+            let end = find_block_end(html, i, "<script", "</script>")
+                .or_else(|| find_block_end(html, i, "<!--", "-->"))
+                .or_else(|| find_block_end(html, i, "<style", "</style>"));
+            if let Some(next) = end {
+                i = next;
+                continue;
             }
         }
-        let ch_len = input[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-        out.push_str(&input[i..i + ch_len]);
-        i += ch_len;
+        let ch = html[i..].chars().next().unwrap();
+        without_blocks.push(ch);
+        i += ch.len_utf8();
     }
-    out
+
+    let mut result = String::with_capacity(without_blocks.len());
+    let mut i = 0;
+    while i < without_blocks.len() {
+        if without_blocks.as_bytes()[i] == b'<' {
+            if let Some(rel) = without_blocks[i + 1..].find('>') {
+                i = i + 1 + rel + 1;
+                continue;
+            }
+        }
+        let ch = without_blocks[i..].chars().next().unwrap();
+        result.push(ch);
+        i += ch.len_utf8();
+    }
+    result
 }
 
 // ---------------------------------------------------------------- URLs
 
-/// `WebUtility.UrlEncode` plus Shopify's `!` -> `%21` post-fix. Spaces become `+`.
+/// Encodes like Ruby's `CGI.escape`: unreserved `A-Z a-z 0-9 _ . - ~` are kept,
+/// spaces become `+`, and every other UTF-8 byte is `%XX`.
 fn url_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {
-            b' ' => out.push('+'),
-            b'-' | b'_' | b'.' | b'!' => {
-                if byte == b'!' {
-                    out.push_str("%21");
-                } else {
-                    out.push(byte as char);
-                }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(byte as char);
             }
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => out.push(byte as char),
-            other => out.push_str(&format!("%{:02X}", other)),
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
         }
     }
     out
@@ -487,8 +564,6 @@ fn base64_decode(input: &str, strict: bool) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- handle
 
-/// `handleize`: the exact algorithm of `MiscFilters.Handleize`. Non-alphanumeric
-/// characters are dropped entirely; `-` is inserted at case boundaries only.
 fn handleize(input: &str) -> String {
     fn is_capital(c: char) -> bool {
         c.is_ascii_uppercase()
@@ -534,18 +609,39 @@ fn handleize(input: &str) -> String {
 
 // ------------------------------------------------------------------- json
 
-/// Serializes a value as JSON. `relaxed` mirrors
-/// `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` (what the CloudLiquid engine
-/// configures): only `"`, `\` and control characters are escaped.
+/// Serializes a value as JSON matching Fluid v3 `FluidValueJsonConverter`.
 pub(crate) fn to_json(value: &Value, relaxed: bool) -> String {
     match value {
-        Value::Nil | Value::Undefined | Value::Blank | Value::Empty => "null".to_string(),
+        Value::Nil | Value::Undefined => "null".to_string(),
+        Value::Blank | Value::Empty => "\"\"".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string_value(),
+        Value::Number(n) => {
+            let d = n.to_decimal();
+            let max_i64 = Decimal::from(i64::MAX);
+            let min_i64 = Decimal::from(i64::MIN);
+            if (d > max_i64 || d < min_i64) && n.scale() == 0 {
+                json_string(&n.to_string_value(), relaxed)
+            } else {
+                n.to_string_value()
+            }
+        }
+        Value::BigNumber(bn) => match bn {
+            BigNumber::Int(_) => json_string(&bn.render(), relaxed),
+            BigNumber::Float(f) if f.is_finite() => bn.render().replace(".0e", "e"),
+            BigNumber::Float(_) => "null".to_string(),
+        },
         Value::Str(s) => json_string(&s.text, relaxed),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(|v| to_json(v, relaxed)).collect();
             format!("[{}]", parts.join(","))
+        }
+        Value::Range(r) => {
+            if r.start > r.end {
+                "[]".to_string()
+            } else {
+                let parts: Vec<String> = (r.start..=r.end).map(|n| n.to_string()).collect();
+                format!("[{}]", parts.join(","))
+            }
         }
         Value::Dict(d) => {
             let parts: Vec<String> = d
@@ -554,8 +650,10 @@ pub(crate) fn to_json(value: &Value, relaxed: bool) -> String {
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        Value::Date(dt) => json_string(&dt.to_rfc3339(), relaxed),
-        Value::ForLoop(_) | Value::TableRowLoop(_) => "null".to_string(),
+        Value::Date(dt) | Value::DateZoned(dt, _) => json_string(&dt.to_rfc3339(), relaxed),
+        Value::ForLoop(_) | Value::TableRowLoop(_) | Value::SelfRef(_) | Value::Function(_) => {
+            "null".to_string()
+        }
         Value::Binary(left, _) => to_json(left, relaxed),
     }
 }

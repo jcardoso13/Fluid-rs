@@ -1,9 +1,15 @@
 //! `TemplateOptions` (application-wide configuration) and `TemplateContext`
-//! (per-render state: the scope chain, counters and ambient values).
+//! (per-render state: the scope chain, counters, ambient values, and Fluid v3
+//! render/interrupt isolation).
 
 use crate::error::{LiquidError, Result, MAX_RECURSION_MESSAGE};
-use crate::value::{Dict, Value};
+use crate::filters::money::MoneyOptions;
+use crate::parser::ParserOptions;
+use crate::render::Completion;
+use crate::value::{DateValue, Dict, Value};
+use chrono::Utc;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How a scope participates in assignment, mirroring `ScopeBehavior`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +31,7 @@ pub struct TrimmingFlags {
     pub output_right: bool,
 }
 
-/// Loads external templates for `{% include %}` / `{% render %}`.
+/// Loads external templates for `{% include %}` / `{% render %}` / `{% from %}`.
 pub trait TemplateLoader: Send + Sync {
     fn load(&self, name: &str) -> Option<String>;
 }
@@ -62,6 +68,9 @@ pub struct TemplateOptions {
     pub strict_filters: bool,
     /// Maximum scope nesting depth. Default 100, 0 disables the check.
     pub max_recursion: usize,
+    /// Maximum parser recursion depth (`FluidParserOptions.MaxRecursionDepth`).
+    /// Default 200, 0 disables the check.
+    pub max_parser_recursion_depth: usize,
     /// Maximum statements/loop iterations. Default 0 (unlimited).
     pub max_steps: usize,
     /// Maximum output size in characters. Default 0 (unlimited).
@@ -70,7 +79,7 @@ pub struct TemplateOptions {
     pub max_collection_size: usize,
     /// Whitespace trimming beyond the explicit `{%-`/`-%}` markers.
     pub trimming: TrimmingFlags,
-    /// When false (default) whitespace control stops at the first newline.
+    /// When false whitespace control stops at the first newline; default true.
     pub greedy: bool,
     /// Values visible to every render (the `TemplateOptions.GlobalValues` scope).
     pub global_values: Dict,
@@ -78,10 +87,24 @@ pub struct TemplateOptions {
     pub allow_liquid_tag: bool,
     /// Enables parenthesized expressions (`FluidParserOptions.AllowParentheses`).
     pub allow_parentheses: bool,
+    /// Enables `{% macro %}`, `{% from %}`, and function call syntax `fn(...)`
+    /// (`FluidParserOptions.AllowFunctions`).
+    pub allow_functions: bool,
+    /// Enables identifiers ending in `?` (`FluidParserOptions.AllowTrailingQuestionMark`).
+    pub allow_trailing_question_mark: bool,
+    /// Enables escape sequences inside string literals (`FluidParserOptions.AllowStringEscapeSequences`).
+    pub allow_string_escape_sequences: bool,
     /// `TemplateOptions.JavaScriptEncoder = UnsafeRelaxedJsonEscaping`:
     /// the `json` family of filters escapes only `"`, `\` and control
     /// characters instead of HTML-sensitive and non-ASCII ones.
     pub relaxed_json_escaping: bool,
+    /// Currency formatting options used by the opt-in `money*` filters (`TemplateOptions.MoneyOptions`).
+    pub money: MoneyOptions,
+    /// Default time zone for `date`, `time_zone`, and `"now"`/`"today"` (`TemplateOptions.TimeZone`).
+    /// Defaults to `None` (UTC).
+    pub time_zone: Option<chrono_tz::Tz>,
+    /// Optional clock override for `"now"` / `"today"` (`TemplateOptions.Now`).
+    pub now: Option<Arc<dyn Fn() -> DateValue + Send + Sync>>,
     pub loader: Option<Box<dyn TemplateLoader>>,
     pub filters: crate::filters::FilterRegistry,
 }
@@ -92,6 +115,7 @@ impl Default for TemplateOptions {
             strict_variables: false,
             strict_filters: false,
             max_recursion: 100,
+            max_parser_recursion_depth: 200,
             max_steps: 0,
             max_output_size: 0,
             max_collection_size: 0,
@@ -100,10 +124,50 @@ impl Default for TemplateOptions {
             global_values: Dict::new(),
             allow_liquid_tag: false,
             allow_parentheses: false,
+            allow_functions: false,
+            allow_trailing_question_mark: false,
+            allow_string_escape_sequences: false,
             relaxed_json_escaping: false,
+            money: MoneyOptions::default(),
+            time_zone: None,
+            now: None,
             loader: None,
             filters: crate::filters::FilterRegistry::with_standard_filters(),
         }
+    }
+}
+
+impl TemplateOptions {
+    /// Builds `ParserOptions` reflecting this `TemplateOptions` configuration.
+    pub fn parser_options(&self) -> ParserOptions {
+        ParserOptions {
+            allow_liquid_tag: self.allow_liquid_tag,
+            allow_parentheses: self.allow_parentheses,
+            allow_functions: self.allow_functions,
+            allow_trailing_question_mark: self.allow_trailing_question_mark,
+            allow_string_escape_sequences: self.allow_string_escape_sequences,
+            max_recursion_depth: self.max_parser_recursion_depth,
+            custom_blocks: Vec::new(),
+        }
+    }
+
+    /// Registers the opt-in Shopify money filters (`money`, `money_with_currency`,
+    /// `money_without_currency`, `money_without_trailing_zeros`).
+    pub fn with_money_filters(mut self) -> Self {
+        crate::filters::money::register(&mut self.filters);
+        self
+    }
+
+    /// Registers the opt-in Shopify color filters (all 13 `color_*` / `brightness_difference` filters).
+    pub fn with_color_filters(mut self) -> Self {
+        crate::filters::color::register(&mut self.filters);
+        self
+    }
+
+    /// Registers the opt-in `random` filter (`NumberFilters.WithRandomFilter`).
+    pub fn with_random_filter(mut self) -> Self {
+        crate::filters::number::register_random(&mut self.filters);
+        self
     }
 }
 
@@ -117,6 +181,15 @@ struct Frame {
 
 const GLOBAL: usize = usize::MAX;
 
+/// Saved state for `{% render %}` isolation (`RenderTagScope`).
+pub struct RenderTagGuard {
+    scope_index: usize,
+    prev_in_render: bool,
+    prev_cycle_counters: HashMap<String, usize>,
+    prev_ifchanged: Option<String>,
+    prev_pending_interrupts: Vec<Completion>,
+}
+
 pub struct TemplateContext<'a> {
     pub options: &'a TemplateOptions,
     frames: Vec<Frame>,
@@ -125,17 +198,22 @@ pub struct TemplateContext<'a> {
     global: Dict,
     recursion: usize,
     steps: usize,
+    render_depth: usize,
+    has_counters: bool,
+    pub in_render_tag: bool,
     /// `cycle` counters, keyed like `CycleStatement`'s register keys.
     pub cycle_counters: HashMap<String, usize>,
     /// The last `{% ifchanged %}` output (shared across all ifchanged blocks).
     pub ifchanged_previous: Option<String>,
-    /// Parsed templates loaded by `include`/`render`.
+    /// Pending `break` / `continue` interrupts propagated across `include` arrays.
+    pub pending_interrupts: Vec<Completion>,
+    /// Parsed templates loaded by `include`/`render`/`from`.
     pub(crate) loaded: std::cell::RefCell<HashMap<String, LoadedTemplate>>,
 }
 
-/// A parsed template cached for `include`/`render`, with its resolved path.
+/// A parsed template cached for `include`/`render`/`from`, with its resolved path.
 #[derive(Clone)]
-pub struct LoadedTemplate(pub std::sync::Arc<crate::template::Template>, pub String);
+pub struct LoadedTemplate(pub Arc<crate::template::Template>, pub String);
 
 impl<'a> TemplateContext<'a> {
     pub fn new(options: &'a TemplateOptions) -> Self {
@@ -153,18 +231,68 @@ impl<'a> TemplateContext<'a> {
             global: options.global_values.clone(),
             recursion: 0,
             steps: 0,
+            render_depth: 0,
+            has_counters: false,
+            in_render_tag: false,
             cycle_counters: HashMap::new(),
             ifchanged_previous: None,
+            pending_interrupts: Vec::new(),
             loaded: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
-    /// Walks the scope chain; returns `Undefined` when the name is unknown.
-    pub fn get(&self, name: &str) -> Value {
-        let mut idx = self.current;
+    /// Returns the current moment in the context's time zone (or UTC).
+    pub fn now(&self) -> DateValue {
+        if let Some(ref f) = self.options.now {
+            return f();
+        }
+        let utc = Utc::now();
+        if let Some(tz) = self.options.time_zone {
+            utc.with_timezone(&tz).fixed_offset()
+        } else {
+            utc.fixed_offset()
+        }
+    }
+
+    /// Enters a template render, ensuring a template-level scope sits below `root`
+    /// so `render` partials and `ShadowWithCounter` isolate template-assigned variables
+    /// from host-supplied `RootScope` variables.
+    pub fn enter_render(&mut self) {
+        if self.render_depth == 0 {
+            self.enter_template_scope();
+        }
+        self.render_depth += 1;
+    }
+
+    pub fn exit_render(&mut self) {
+        if self.render_depth > 0 {
+            self.render_depth -= 1;
+            if self.render_depth == 0 {
+                self.loaded.borrow_mut().clear();
+            }
+        }
+    }
+
+    pub fn enter_template_scope(&mut self) {
+        if self.current == self.root {
+            let index = self.frames.len();
+            self.frames.push(Frame {
+                values: HashMap::new(),
+                parent: self.root,
+                assignment: index,
+                previous: self.root,
+            });
+            self.current = index;
+        }
+    }
+
+    /// Walks the scope chain starting from `scope_idx`; returns `Undefined` when unknown.
+    pub fn get_from_scope(&self, scope_idx: usize, name: &str) -> Value {
+        let key = name.to_lowercase();
+        let mut idx = scope_idx;
         loop {
             let frame = &self.frames[idx];
-            if let Some(v) = frame.values.get(&name.to_lowercase()) {
+            if let Some(v) = frame.values.get(&key) {
                 return v.clone();
             }
             if frame.parent == GLOBAL {
@@ -178,15 +306,40 @@ impl<'a> TemplateContext<'a> {
         }
     }
 
+    /// Walks the scope chain; returns `Undefined` when the name is unknown.
+    pub fn get(&self, name: &str) -> Value {
+        self.get_from_scope(self.current, name)
+    }
+
     /// Assigns to the current assignment target (see `ScopeBehavior`).
     pub fn set(&mut self, name: &str, value: Value) {
+        if !self.has_counters && name.starts_with(INCDEC_PREFIX) {
+            self.has_counters = true;
+        }
         let target = self.frames[self.current].assignment;
         self.frames[target].values.insert(name.to_lowercase(), value);
     }
 
     /// Assigns into the current scope regardless of the assignment target.
     pub fn set_own(&mut self, name: &str, value: Value) {
+        if !self.has_counters && name.starts_with(INCDEC_PREFIX) {
+            self.has_counters = true;
+        }
         self.frames[self.current].values.insert(name.to_lowercase(), value);
+    }
+
+    /// Gets a value defined directly on the current scope (not parent scopes).
+    pub fn get_own(&self, name: &str) -> Option<Value> {
+        self.frames[self.current].values.get(&name.to_lowercase()).cloned()
+    }
+
+    /// Returns all `(name, Value)` pairs defined directly on the current scope.
+    pub fn own_values(&self) -> Vec<(String, Value)> {
+        self.frames[self.current]
+            .values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     pub fn enter_scope(&mut self, behavior: ScopeBehavior) -> Result<usize> {
@@ -196,11 +349,11 @@ impl<'a> TemplateContext<'a> {
         self.recursion += 1;
         let previous = self.current;
         let (parent, assignment) = match behavior {
-            ScopeBehavior::Local => (self.current, usize::MAX), // self, resolved below
+            ScopeBehavior::Local => (self.current, usize::MAX),
             ScopeBehavior::WriteThrough => {
                 (self.current, self.frames[self.current].assignment)
             }
-            ScopeBehavior::Isolated => (self.root, usize::MAX), // self, resolved below
+            ScopeBehavior::Isolated => (self.root, usize::MAX),
         };
         let index = self.frames.len();
         let assignment = if assignment == usize::MAX { index } else { assignment };
@@ -219,6 +372,100 @@ impl<'a> TemplateContext<'a> {
         self.current = self.frames[index].previous;
         self.frames.truncate(index);
         self.recursion -= 1;
+    }
+
+    /// Enters a `{% render %}` isolated scope: isolates variables to `root`, resets
+    /// `cycle_counters`, `ifchanged_previous`, and `pending_interrupts`, and disables `include`.
+    pub fn enter_render_tag_scope(&mut self) -> Result<RenderTagGuard> {
+        let scope_index = self.enter_scope(ScopeBehavior::Isolated)?;
+        let prev_in_render = std::mem::replace(&mut self.in_render_tag, true);
+        let prev_cycle_counters = std::mem::take(&mut self.cycle_counters);
+        let prev_ifchanged = self.ifchanged_previous.take();
+        let prev_pending_interrupts = std::mem::take(&mut self.pending_interrupts);
+        Ok(RenderTagGuard {
+            scope_index,
+            prev_in_render,
+            prev_cycle_counters,
+            prev_ifchanged,
+            prev_pending_interrupts,
+        })
+    }
+
+    pub fn exit_render_tag_scope(&mut self, guard: RenderTagGuard) {
+        self.in_render_tag = guard.prev_in_render;
+        self.cycle_counters = guard.prev_cycle_counters;
+        self.ifchanged_previous = guard.prev_ifchanged;
+        self.pending_interrupts = guard.prev_pending_interrupts;
+        self.exit_scope(guard.scope_index);
+    }
+
+    /// Fluid v3 `TemplateContext.GetFrame(scope)`: returns the first scope under `root`
+    /// belonging to the current template or `render` partial.
+    pub fn get_frame_id(&self, mut scope_idx: usize) -> usize {
+        while scope_idx != self.root {
+            let parent = self.frames[scope_idx].parent;
+            if parent == GLOBAL || parent == self.root {
+                break;
+            }
+            scope_idx = parent;
+        }
+        scope_idx
+    }
+
+    pub fn current_frame_id(&self) -> usize {
+        self.get_frame_id(self.current)
+    }
+
+    /// Looks up a member on a `SelfRef(frame_id)` object, matching Fluid v3 `SelfValue.GetValueAsync`.
+    pub fn get_self_member(&self, frame_id: usize, name: &str) -> Value {
+        let scope_idx = self.resolve_scope_for_frame(frame_id);
+        let raw = self.get_from_scope(scope_idx, name);
+        let value = self.shadow_with_counter_in(scope_idx, name, raw);
+        if !value.is_nil() {
+            return value;
+        }
+        if name.eq_ignore_ascii_case("self") && value.is_undefined() {
+            return Value::SelfRef(frame_id);
+        }
+        Value::Nil
+    }
+
+    fn resolve_scope_for_frame(&self, frame_id: usize) -> usize {
+        if self.get_frame_id(self.current) == frame_id {
+            return self.current;
+        }
+        let mut idx = self.frames[self.current].previous;
+        loop {
+            if idx < self.frames.len() && self.get_frame_id(idx) == frame_id {
+                return idx;
+            }
+            if idx == 0 || idx >= self.frames.len() {
+                break;
+            }
+            let prev = self.frames[idx].previous;
+            if prev == idx {
+                break;
+            }
+            idx = prev;
+        }
+        if frame_id < self.frames.len() {
+            frame_id
+        } else {
+            self.root
+        }
+    }
+
+    /// Pending interrupt helpers for `include` array propagation.
+    pub fn has_pending_interrupts(&self) -> bool {
+        !self.pending_interrupts.is_empty()
+    }
+
+    pub fn push_interrupt(&mut self, completion: Completion) {
+        self.pending_interrupts.push(completion);
+    }
+
+    pub fn pop_interrupt(&mut self) -> Option<Completion> {
+        self.pending_interrupts.pop()
     }
 
     /// `TemplateContext.IncrementSteps`.
@@ -240,20 +487,56 @@ impl<'a> TemplateContext<'a> {
         Ok(())
     }
 
+    pub fn ensure_output_size(&self, size: usize) -> Result<()> {
+        if self.options.max_output_size > 0 && size > self.options.max_output_size {
+            return Err(LiquidError::limit(format!(
+                "The maximum output size of {} characters has been reached.",
+                self.options.max_output_size
+            )));
+        }
+        Ok(())
+    }
+
     /// The `$$incdec$$$` shadow namespace used by `increment`/`decrement`.
     pub fn incdec_key(name: &str) -> String {
         format!("{}{}", INCDEC_PREFIX, name)
     }
 
-    /// Resolves an identifier: the scope chain first, then the
-    /// `increment`/`decrement` shadow namespace.
-    pub fn get_identifier(&self, name: &str) -> Value {
-        let value = self.get(name);
-        if value.is_undefined() {
-            let shadow = self.get(&Self::incdec_key(name));
-            if !shadow.is_undefined() {
-                return shadow;
+    /// Fluid v3 `ShadowWithCounter`: counters shadow root/global/undefined values,
+    /// but NOT variables assigned inside the template (even if assigned `nil`).
+    pub fn shadow_with_counter(&self, name: &str, value: Value) -> Value {
+        if !self.has_counters {
+            return value;
+        }
+        self.shadow_with_counter_in(self.current, name, value)
+    }
+
+    fn shadow_with_counter_in(&self, scope_idx: usize, name: &str, value: Value) -> Value {
+        if !self.has_counters {
+            return value;
+        }
+        let key = name.to_lowercase();
+        let mut idx = scope_idx;
+        while idx != self.root && idx != GLOBAL {
+            if self.frames[idx].values.contains_key(&key) {
+                return value;
             }
+            idx = self.frames[idx].parent;
+        }
+        let counter = self.get_from_scope(scope_idx, &Self::incdec_key(name));
+        if counter.is_nil() {
+            value
+        } else {
+            counter
+        }
+    }
+
+    /// Resolves an identifier (including `self` fallback and `ShadowWithCounter`).
+    pub fn get_identifier(&self, name: &str) -> Value {
+        let raw = self.get(name);
+        let value = self.shadow_with_counter(name, raw);
+        if value.is_undefined() && name.eq_ignore_ascii_case("self") {
+            return Value::SelfRef(self.current_frame_id());
         }
         value
     }

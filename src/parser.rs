@@ -1,39 +1,54 @@
 //! The template parser: a hand-written recursive descent port of the Parlot
-//! grammar in `Fluid/FluidParser.cs`.
-//!
-//! Notable behaviors preserved from the reference grammar:
-//! * whitespace control bookkeeping (`{%-`/`-%}` flags text spans exactly like
-//!   `FluidParseContext` does)
-//! * identifier parsing (hyphens allowed, trailing `-` dropped before `%}`/`}}`)
-//! * keywords (`in`, `with`, `else`, `or`, ...) match as literal prefixes,
-//!   exactly like `Terms.Text`
-//! * `nil`/`null`/`true`/`false`/`blank`/`empty` keyword mapping for
-//!   single-segment member expressions
-//! * `and`/`or` fold right-to-left and comparisons bind tighter
-//! * block lists stop at unregistered tags (that is how `else`/`endif` are
-//!   found) while the top level raises "Unknown tag"
+//! grammar in Fluid v3 `Fluid/FluidParser.cs`.
 
 use crate::ast::*;
+use crate::bigint::BigNumber;
 use crate::error::{LiquidError, Result};
 use crate::number::Number;
+use crate::unicode::is_liquid_whitespace;
 use crate::value::Value;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Default)]
+/// Default maximum parser recursion depth, matching `FluidParserOptions.DefaultMaxRecursionDepth`.
+pub const DEFAULT_MAX_RECURSION_DEPTH: usize = 200;
+
+/// Hard stack guard when `max_recursion_depth == 0` (unlimited) to prevent Rust stack overflow.
+const HARD_STACK_GUARD_DEPTH: usize = 4000;
+
+#[derive(Debug, Clone)]
 pub struct ParserOptions {
+    /// `FluidParserOptions.AllowFunctions` (enables `macro`, `from`, and call expressions).
+    pub allow_functions: bool,
     /// `FluidParserOptions.AllowParentheses`
     pub allow_parentheses: bool,
     /// `FluidParserOptions.AllowLiquidTag`
     pub allow_liquid_tag: bool,
     /// `FluidParserOptions.AllowTrailingQuestionMark`
     pub allow_trailing_question_mark: bool,
+    /// `FluidParserOptions.AllowStringEscapeSequences` (default `false`: backslashes are literal).
+    pub allow_string_escape_sequences: bool,
+    /// `FluidParserOptions.MaxRecursionDepth` (default `200`, `0` = unlimited).
+    pub max_recursion_depth: usize,
     /// Custom block tags, the port of `FluidParser.RegisterIdentifierBlock`
     /// (`{% name identifier %} … {% endname %}`).
     pub custom_blocks: Vec<Arc<CustomBlock>>,
 }
 
-/// Registered tag names. Everything else stops a block statement list (or is an
-/// error at the top level), which is how `else`/`end*`/`when` are detected.
+impl Default for ParserOptions {
+    fn default() -> Self {
+        ParserOptions {
+            allow_functions: false,
+            allow_parentheses: false,
+            allow_liquid_tag: false,
+            allow_trailing_question_mark: false,
+            allow_string_escape_sequences: false,
+            max_recursion_depth: DEFAULT_MAX_RECURSION_DEPTH,
+            custom_blocks: Vec::new(),
+        }
+    }
+}
+
+/// Registered built-in tag names (excluding `macro`/`from` which require `allow_functions`).
 const TAGS: &[&str] = &[
     "break",
     "continue",
@@ -58,12 +73,20 @@ const TAGS: &[&str] = &[
     "echo",
 ];
 
-fn is_registered_tag(name: &str) -> bool {
-    TAGS.contains(&name)
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_var_sig_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '[' | ']')
+}
+
+fn is_line_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\x0b' | '\x0c' | '\r')
 }
 
 /// What ended a statement list.
@@ -81,6 +104,8 @@ pub struct Parser {
     prev_is_tag: bool,
     prev_is_output: bool,
     liquid_depth: usize,
+    recursion_depth: usize,
+    next_cycle_id: usize,
     options: ParserOptions,
 }
 
@@ -95,8 +120,50 @@ impl Parser {
             prev_is_tag: true,
             prev_is_output: false,
             liquid_depth: 0,
+            recursion_depth: 0,
+            next_cycle_id: 0,
             options,
         }
+    }
+
+    fn is_registered_tag(&self, name: &str) -> bool {
+        if TAGS.contains(&name) {
+            return true;
+        }
+        if self.options.allow_functions && matches!(name, "macro" | "from") {
+            return true;
+        }
+        self.custom_block(name).is_some()
+    }
+
+    // --------------------------------------------------------- recursion guard
+
+    fn check_nesting_depth(&self, depth: usize) -> Result<()> {
+        if self.options.max_recursion_depth > 0 && depth > self.options.max_recursion_depth {
+            return Err(LiquidError::parse(format!(
+                "The maximum parser recursion depth of {} was exceeded.",
+                self.options.max_recursion_depth
+            )));
+        }
+        if depth > HARD_STACK_GUARD_DEPTH {
+            return Err(LiquidError::parse(
+                "The template is nested too deeply to be parsed.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn enter_recursion(&mut self, step: usize) -> Result<()> {
+        self.recursion_depth += step;
+        if let Err(e) = self.check_nesting_depth(self.recursion_depth) {
+            self.recursion_depth -= step;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn exit_recursion(&mut self, step: usize) {
+        self.recursion_depth = self.recursion_depth.saturating_sub(step);
     }
 
     // ---------------------------------------------------------------- scanning
@@ -125,10 +192,35 @@ impl Parser {
         text.chars().enumerate().all(|(i, c)| self.peek_at(i) == Some(c))
     }
 
+    fn starts_with_at(&self, pos: usize, text: &str) -> bool {
+        text.chars()
+            .enumerate()
+            .all(|(i, c)| self.chars.get(pos + i).copied() == Some(c))
+    }
+
     fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+        if self.liquid_depth > 0 {
+            while matches!(self.peek(), Some(c) if is_liquid_whitespace(c) && c != '\n' && c != '\r') {
+                self.pos += 1;
+            }
+        } else {
+            while matches!(self.peek(), Some(c) if is_liquid_whitespace(c)) {
+                self.pos += 1;
+            }
+        }
+    }
+
+    fn skip_ws_all(&mut self) {
+        while matches!(self.peek(), Some(c) if is_liquid_whitespace(c)) {
             self.pos += 1;
         }
+    }
+
+    fn at_raw_tag_close(&self) -> bool {
+        if self.starts_with("%}") || self.starts_with("-%}") {
+            return true;
+        }
+        self.liquid_depth > 0 && matches!(self.peek(), Some('\n') | Some('\r'))
     }
 
     fn position_text(&self) -> String {
@@ -146,7 +238,11 @@ impl Parser {
     }
 
     fn err<T>(&self, message: impl Into<String>) -> Result<T> {
-        Err(LiquidError::parse(format!("{} at {}", message.into(), self.position_text())))
+        Err(LiquidError::parse(format!(
+            "{} at {}",
+            message.into(),
+            self.position_text()
+        )))
     }
 
     // ------------------------------------------------- whitespace bookkeeping
@@ -208,9 +304,27 @@ impl Parser {
     }
 
     /// Consumes `}}`/`%}` with optional leading `-`. Inside a `{% liquid %}`
-    /// block a tag also ends at `%}` (newlines are consumed by the caller).
+    /// block each tag ends at a line break or at the enclosing block's `%}`
+    /// (leaving `%}`/`-%}` for `parse_liquid_block` to consume).
     fn parse_close_delim(&mut self, is_output: bool) -> Result<bool> {
         self.skip_ws();
+        if self.liquid_depth > 0 && !is_output {
+            if self.peek() == Some('\r') {
+                self.pos += 1;
+                if self.peek() == Some('\n') {
+                    self.pos += 1;
+                }
+                return Ok(true);
+            }
+            if self.peek() == Some('\n') {
+                self.pos += 1;
+                return Ok(true);
+            }
+            if self.starts_with("%}") || self.starts_with("-%}") {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         let trim = self.peek() == Some('-');
         if trim {
             self.pos += 1;
@@ -242,6 +356,9 @@ impl Parser {
     /// Parses statements until EOF or an unregistered tag (which the caller
     /// consumes: `else`, `end*`, `when`, ...).
     fn parse_statement_list(&mut self, mode: ListMode) -> Result<(Vec<Statement>, Stop)> {
+        if self.liquid_depth > 0 {
+            return self.parse_liquid_statement_list(mode);
+        }
         let mut stmts: Vec<Statement> = Vec::new();
         loop {
             if self.eof() {
@@ -262,6 +379,11 @@ impl Parser {
 
             if self.starts_with("{{") {
                 self.parse_open_delim(true);
+                // Empty `{{ }}` renders nothing (Fluid v3).
+                if self.parse_close_delim(true)? {
+                    stmts.push(Statement::Output(Expression::EmptyLiteral));
+                    continue;
+                }
                 let expr = self.parse_filter_expression()?;
                 if !self.parse_close_delim(true)? {
                     return self.err("End of tag '}}' was expected");
@@ -271,16 +393,11 @@ impl Parser {
             }
 
             // `{% ... %}`: does this tag stop the list?
-            let save = self.pos;
             let name = self.peek_tag_name();
-            self.pos = save;
-
             match name {
-                None => return self.err("An identifier was expected after the '{%'"),
+                None => return self.err("An identifier was expected after '{%'"),
                 Some(name) => {
-                    let is_hash = name == "#";
-                    let custom = self.custom_block(&name).is_some();
-                    if mode == ListMode::Any && !is_hash && !is_registered_tag(&name) && !custom {
+                    if mode == ListMode::Any && !self.is_registered_tag(&name) {
                         return Ok((stmts, Stop::Tag(name)));
                     }
                 }
@@ -292,55 +409,53 @@ impl Parser {
         }
     }
 
-    /// Peeks the tag name after `{%`/`{%-` without consuming anything. Trailing
-    /// `-` is excluded when followed by `%` or `}` (identifier parser rules).
+    /// Peeks the tag name after `{%`/`{%-` without consuming anything.
+    /// Like Fluid v3 / Shopify, a tag name is `#` or `[A-Za-z0-9_]+` (not dashes).
     fn peek_tag_name(&self) -> Option<String> {
         let mut i = self.pos + 2;
         if self.chars.get(i) == Some(&'-') {
             i += 1;
         }
-        while matches!(self.chars.get(i), Some(c) if c.is_whitespace()) {
+        while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
             i += 1;
         }
-        if self.chars.get(i) == Some(&'#') {
-            return Some("#".to_string());
-        }
-        read_ident_at(&self.chars, i).map(|(name, _)| name)
+        read_tag_name_at(&self.chars, i).map(|(name, _)| name)
+    }
+
+    fn read_tag_name(&mut self) -> Option<String> {
+        self.skip_ws();
+        let (name, end) = read_tag_name_at(&self.chars, self.pos)?;
+        self.pos = end;
+        Some(name)
     }
 
     // ------------------------------------------------------------ tag parsing
 
     fn parse_tag_statement(&mut self) -> Result<Option<Statement>> {
-        self.parse_open_delim(false);
-        self.skip_ws();
-
-        let is_hash = self.peek() == Some('#');
-        let name = if is_hash {
-            self.pos += 1;
-            "#".to_string()
-        } else {
-            match self.read_ident() {
-                Some(n) => n,
-                None => return self.err("An identifier was expected after the '{%'"),
-            }
+        if self.liquid_depth == 0 {
+            self.parse_open_delim(false);
+        }
+        let name = match self.read_tag_name() {
+            Some(n) => n,
+            None => return self.err("An identifier was expected after '{%'"),
         };
 
         match name.as_str() {
             "break" => {
-                self.expect_close_tag()?;
+                self.expect_close_tag_ignoring_markup()?;
                 Ok(Some(Statement::Break))
             }
             "continue" => {
-                self.expect_close_tag()?;
+                self.expect_close_tag_ignoring_markup()?;
                 Ok(Some(Statement::Continue))
             }
             "comment" => {
-                self.expect_close_tag()?;
-                self.consume_until_end_tag("endcomment")?;
+                self.expect_close_tag_ignoring_markup()?;
+                self.consume_comment_body()?;
                 Ok(Some(Statement::Comment))
             }
             "#" => {
-                while !self.eof() && !(self.starts_with("%}") || self.starts_with("-%}")) {
+                while !self.eof() && !self.at_raw_tag_close() {
                     self.pos += 1;
                 }
                 self.expect_close_tag()?;
@@ -348,35 +463,47 @@ impl Parser {
             }
             "doc" => {
                 self.expect_close_tag()?;
-                self.consume_until_end_tag("enddoc")?;
-                Ok(Some(Statement::Doc))
+                let text = self.consume_until_end_tag("enddoc")?;
+                Ok(Some(Statement::Doc(text)))
             }
             "raw" => {
-                self.expect_close_tag()?;
-                let text = self.consume_until_end_tag("endraw")?;
-                Ok(Some(Statement::Raw(text)))
+                if self.liquid_depth > 0 {
+                    let text = self.consume_liquid_raw_body()?;
+                    Ok(Some(Statement::Raw(text)))
+                } else {
+                    self.expect_close_tag_ignoring_markup()?;
+                    let text = self.consume_until_end_tag("endraw")?;
+                    Ok(Some(Statement::Raw(text)))
+                }
             }
             "capture" => {
-                let name = self.read_var_sig().ok_or_else(|| {
+                let var = self.read_var_sig().ok_or_else(|| {
                     LiquidError::parse("An identifier was expected after the 'capture' tag")
                 })?;
                 self.expect_close_tag()?;
-                let (body, _) = self.parse_statement_list(ListMode::Any)?;
+                self.enter_recursion(2)?;
+                let body = self.parse_statement_list(ListMode::Any);
+                self.exit_recursion(2);
+                let (body, _) = body?;
                 self.expect_end_tag("endcapture")?;
-                Ok(Some(Statement::Capture { name, body }))
+                Ok(Some(Statement::Capture { name: var, body }))
             }
             "assign" => {
-                let name = self.read_var_sig().ok_or_else(|| {
+                let var = self.read_var_sig().ok_or_else(|| {
                     LiquidError::parse("An identifier was expected after the 'assign' tag")
                 })?;
                 self.skip_ws();
                 if self.peek() != Some('=') {
-                    return self.err("Assignments must start with an '=' sign");
+                    return self.err("'=' was expected after the identifier of 'assign'");
                 }
                 self.pos += 1;
-                let value = self.parse_filter_expression()?;
+                let value = if self.at_tag_end() {
+                    Expression::Literal(Value::Nil)
+                } else {
+                    self.parse_filter_expression()?
+                };
                 self.expect_close_tag()?;
-                Ok(Some(Statement::Assign { name, value }))
+                Ok(Some(Statement::Assign { name: var, value }))
             }
             "increment" | "decrement" => {
                 let var_name = self.read_var_sig().unwrap_or_default();
@@ -388,7 +515,6 @@ impl Parser {
                 }))
             }
             "cycle" => {
-                // Optional `group:` prefix (backtracked when no colon follows).
                 let save = self.pos;
                 let mut group = None;
                 if let Ok(expr) = self.parse_primary() {
@@ -405,11 +531,27 @@ impl Parser {
                     values.push(self.parse_primary()?);
                 }
                 self.expect_close_tag()?;
-                Ok(Some(Statement::Cycle { group, values }))
+                // Fluid v3 `WithoutNilKeywords`: drop literal nil/null unless all are nil/null.
+                let has_non_nil = values
+                    .iter()
+                    .any(|e| !matches!(e, Expression::Literal(Value::Nil)));
+                if has_non_nil {
+                    values.retain(|e| !matches!(e, Expression::Literal(Value::Nil)));
+                }
+                let statement_id = self.next_cycle_id;
+                self.next_cycle_id += 1;
+                Ok(Some(Statement::Cycle {
+                    group,
+                    values,
+                    statement_id,
+                }))
             }
             "ifchanged" => {
-                self.expect_close_tag()?;
-                let (body, _) = self.parse_statement_list(ListMode::Any)?;
+                self.expect_close_tag_ignoring_markup()?;
+                self.enter_recursion(2)?;
+                let body = self.parse_statement_list(ListMode::Any);
+                self.exit_recursion(2);
+                let (body, _) = body?;
                 self.expect_end_tag("endifchanged")?;
                 Ok(Some(Statement::IfChanged { body }))
             }
@@ -419,7 +561,7 @@ impl Parser {
             "tablerow" => self.parse_tablerow_tag(),
             "echo" => {
                 let expr = if self.at_tag_end() {
-                    Expression::Literal(Value::Empty)
+                    Expression::EmptyLiteral
                 } else {
                     self.parse_filter_expression()?
                 };
@@ -428,10 +570,10 @@ impl Parser {
             }
             "include" => self.parse_include_tag(),
             "render" => self.parse_render_tag(),
+            "macro" if self.options.allow_functions => self.parse_macro_tag(),
+            "from" if self.options.allow_functions => self.parse_from_tag(),
             "liquid" => {
                 if !self.options.allow_liquid_tag {
-                    // Default parser options make this tag unusable: the inner
-                    // tags are expected to be `%}`-terminated.
                     return self.err("End of tag '%}' was expected");
                 }
                 self.parse_liquid_block()
@@ -444,7 +586,10 @@ impl Parser {
                         ))
                     })?;
                     self.expect_close_tag()?;
-                    let (body, _) = self.parse_statement_list(ListMode::Any)?;
+                    self.enter_recursion(2)?;
+                    let body = self.parse_statement_list(ListMode::Any);
+                    self.exit_recursion(2);
+                    let (body, _) = body?;
                     self.expect_end_tag(&format!("end{other}"))?;
                     Ok(Some(Statement::CustomBlock {
                         block,
@@ -457,7 +602,6 @@ impl Parser {
         }
     }
 
-    /// Looks up a registered custom block tag.
     fn custom_block(&self, name: &str) -> Option<Arc<CustomBlock>> {
         self.options
             .custom_blocks
@@ -468,8 +612,17 @@ impl Parser {
 
     fn at_tag_end(&self) -> bool {
         let mut i = self.pos;
-        while matches!(self.chars.get(i), Some(c) if c.is_whitespace()) {
-            i += 1;
+        if self.liquid_depth > 0 {
+            while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c) && *c != '\n' && *c != '\r') {
+                i += 1;
+            }
+            if matches!(self.chars.get(i), Some('\n') | Some('\r')) {
+                return true;
+            }
+        } else {
+            while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
+                i += 1;
+            }
         }
         if self.chars.get(i) == Some(&'-') {
             i += 1;
@@ -478,24 +631,52 @@ impl Parser {
     }
 
     fn try_char(&mut self, c: char) -> bool {
+        let save = self.pos;
         self.skip_ws();
         if self.peek() == Some(c) {
             self.pos += 1;
             true
         } else {
+            self.pos = save;
             false
         }
     }
 
-    /// `Terms.Text`: skip whitespace, then match a literal prefix.
-    fn try_text(&mut self, text: &str) -> bool {
+    /// Matches a Liquid word (not followed by `[A-Za-z0-9_]`), skipping leading ws.
+    fn try_word(&mut self, word: &str) -> bool {
+        let save = self.pos;
         self.skip_ws();
-        if self.starts_with(text) {
-            self.pos += text.chars().count();
-            true
-        } else {
-            false
+        let len = word.chars().count();
+        if self.starts_with(word) {
+            let next = self.peek_at(len);
+            if !matches!(next, Some(c) if is_word_char(c)) {
+                self.pos += len;
+                return true;
+            }
         }
+        self.pos = save;
+        false
+    }
+
+    /// Matches `in` followed by at least one whitespace character (required by `for`/`tablerow`).
+    fn try_in_keyword(&mut self) -> bool {
+        let save = self.pos;
+        self.skip_ws();
+        if self.starts_with("in") {
+            if matches!(self.peek_at(2), Some(c) if is_liquid_whitespace(c)) {
+                self.pos += 2;
+                // Consume following whitespace (including newlines outside liquid).
+                while matches!(self.peek(), Some(c) if is_liquid_whitespace(c)) {
+                    if self.liquid_depth > 0 && matches!(self.peek(), Some('\n') | Some('\r')) {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                return true;
+            }
+        }
+        self.pos = save;
+        false
     }
 
     fn expect_close_tag(&mut self) -> Result<()> {
@@ -505,115 +686,390 @@ impl Parser {
         Ok(())
     }
 
-    /// Consumes `{% endname %}`.
+    /// Skips any ignored trailing markup before `%}`/`-%}` (or line end in `{% liquid %}`).
+    fn expect_close_tag_ignoring_markup(&mut self) -> Result<()> {
+        while !self.eof() && !self.at_raw_tag_close() {
+            self.pos += 1;
+        }
+        self.expect_close_tag()
+    }
+
+    /// Peeks whether the current position (optionally skipping ws) has a tag starting with `keyword`
+    /// (with word boundary). Does NOT mutate whitespace bookkeeping (`self.texts`/`self.last_text`).
+    fn peek_tag_keyword(&self, keyword: &str) -> bool {
+        if self.liquid_depth > 0 {
+            let mut i = self.pos;
+            while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
+                i += 1;
+            }
+            if let Some((ident, _)) = read_tag_name_at(&self.chars, i) {
+                return ident == keyword;
+            }
+            return false;
+        }
+        let mut i = self.pos;
+        while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
+            i += 1;
+        }
+        if !self.starts_with_at(i, "{%") {
+            return false;
+        }
+        i += 2;
+        if self.chars.get(i) == Some(&'-') {
+            i += 1;
+        }
+        while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
+            i += 1;
+        }
+        let len = keyword.chars().count();
+        if self.starts_with_at(i, keyword) {
+            let next = self.chars.get(i + len).copied();
+            return !matches!(next, Some(c) if is_word_char(c));
+        }
+        false
+    }
+
+    /// Consumes `{% endname ... %}` (or bare `endname ...` inside `{% liquid %}`), ignoring trailing markup.
     fn expect_end_tag(&mut self, name: &str) -> Result<()> {
-        let save = self.pos;
-        if self.starts_with("{%") {
+        if self.liquid_depth > 0 {
+            let save = self.pos;
+            self.skip_ws_all();
+            if let Some((ident, end)) = read_tag_name_at(&self.chars, self.pos) {
+                if ident == name {
+                    self.pos = end;
+                    self.expect_close_tag_ignoring_markup()?;
+                    return Ok(());
+                }
+            }
+            self.pos = save;
+            return self.err(format!("'{{% {} %}}' was expected", name));
+        }
+        if self.starts_with("{%") && self.peek_tag_keyword_exact(name) {
             self.parse_open_delim(false);
             self.skip_ws();
-            if self.read_ident().as_deref() == Some(name) {
-                self.expect_close_tag()?;
-                return Ok(());
-            }
+            self.pos += name.chars().count();
+            self.expect_close_tag_ignoring_markup()?;
+            return Ok(());
         }
-        self.pos = save;
         self.err(format!("'{{% {} %}}' was expected", name))
     }
 
-    /// Matches an opening `{% name` without its close (`TagStart` + keyword).
-    fn try_tag_keyword(&mut self, keyword: &str) -> bool {
-        let save = self.pos;
-        self.skip_ws();
-        if self.starts_with("{%") {
-            self.parse_open_delim(false);
-            self.skip_ws();
-            if self.try_text_after_name(keyword) {
-                return true;
-            }
+    /// Checks `{%[-]<ws>keyword<word-boundary>` strictly at `self.pos` (no leading ws skip).
+    fn peek_tag_keyword_exact(&self, keyword: &str) -> bool {
+        if !self.starts_with("{%") {
+            return false;
         }
-        self.pos = save;
+        let mut i = self.pos + 2;
+        if self.chars.get(i) == Some(&'-') {
+            i += 1;
+        }
+        while matches!(self.chars.get(i), Some(c) if is_liquid_whitespace(*c)) {
+            i += 1;
+        }
+        let len = keyword.chars().count();
+        if self.starts_with_at(i, keyword) {
+            let next = self.chars.get(i + len).copied();
+            return !matches!(next, Some(c) if is_word_char(c));
+        }
         false
     }
 
-    /// Matches a keyword prefix at the current position (no whitespace skip).
-    fn try_text_after_name(&mut self, keyword: &str) -> bool {
-        if self.starts_with(keyword) {
-            self.pos += keyword.chars().count();
-            true
-        } else {
-            false
+    /// Matches an opening `{% keyword` (or bare `keyword` inside `{% liquid %}`) without consuming its close.
+    /// Does not corrupt text bookkeeping if it fails to match.
+    fn try_tag_keyword(&mut self, keyword: &str) -> bool {
+        if !self.peek_tag_keyword(keyword) {
+            return false;
         }
+        if self.liquid_depth > 0 {
+            self.skip_ws_all();
+            self.pos += keyword.chars().count();
+            return true;
+        }
+        self.skip_ws();
+        self.parse_open_delim(false);
+        self.skip_ws();
+        self.pos += keyword.chars().count();
+        true
     }
 
-    /// Matches `{% name <anything> %}` (`ElseTagLenient` style).
+    /// Matches `{% keyword <anything> %}` (lenient tag without arguments).
     fn try_lenient_tag(&mut self, keyword: &str) -> bool {
         if self.try_tag_keyword(keyword) {
-            while !self.eof() && !(self.starts_with("%}") || self.starts_with("-%}")) {
-                self.pos += 1;
-            }
-            return self.parse_close_delim(false).unwrap_or(false);
+            return self.expect_close_tag_ignoring_markup().is_ok();
         }
         false
     }
 
-    /// Consumes everything up to `{% endname %}`, returning the raw text.
+    /// Consumes everything up to `{% endname ... %}` (with word boundary, ignoring trailing markup),
+    /// returning the raw text between opening and closing tags.
     fn consume_until_end_tag(&mut self, name: &str) -> Result<String> {
         let start = self.pos;
+        if self.liquid_depth > 0 {
+            loop {
+                if self.eof() || self.starts_with("%}") || self.starts_with("-%}") {
+                    return self.err(format!("'{{% {} %}}' was expected", name));
+                }
+                let line_start = self.pos;
+                self.skip_ws();
+                if let Some((ident, end)) = read_tag_name_at(&self.chars, self.pos) {
+                    if ident == name {
+                        self.pos = end;
+                        self.expect_close_tag_ignoring_markup()?;
+                        let text: String = self.chars[start..line_start].iter().collect();
+                        return Ok(text);
+                    }
+                }
+                while !self.eof() && !self.at_raw_tag_close() {
+                    self.pos += 1;
+                }
+                if self.peek() == Some('\r') {
+                    self.pos += 1;
+                }
+                if self.peek() == Some('\n') {
+                    self.pos += 1;
+                }
+            }
+        }
         loop {
             if self.eof() {
                 return self.err(format!("'{{% {} %}}' was expected", name));
             }
-            if self.starts_with("{%") {
-                let save = self.pos;
+            if self.starts_with("{%") && self.peek_tag_keyword_exact(name) {
+                let text: String = self.chars[start..self.pos].iter().collect();
                 self.parse_open_delim(false);
                 self.skip_ws();
-                if self.read_ident().as_deref() == Some(name) {
-                    let text: String = self.chars[start..save].iter().collect();
-                    self.expect_close_tag()?;
-                    return Ok(text);
-                }
-                self.pos = save;
+                self.pos += name.chars().count();
+                self.expect_close_tag_ignoring_markup()?;
+                return Ok(text);
             }
             self.pos += 1;
         }
     }
 
+    /// Reads the body of a `comment` tag (Fluid v3 Shopify comment rules: nested `comment`,
+    /// nested `raw`, incomplete `{{ {% endcomment %}` doesn't close comment, word boundaries).
+    fn consume_comment_body(&mut self) -> Result<()> {
+        if self.liquid_depth > 0 {
+            return self.consume_liquid_comment_body();
+        }
+        let mut depth: usize = 1;
+        while !self.eof() {
+            if self.starts_with("{{") {
+                // Output in comment: ends at `}}`, `}`, or `{% ... %}`.
+                self.pos += 2;
+                while !self.eof() {
+                    if self.starts_with("}}") {
+                        self.pos += 2;
+                        break;
+                    }
+                    if self.peek() == Some('}') {
+                        self.pos += 1;
+                        break;
+                    }
+                    if self.starts_with("{%") {
+                        self.pos += 2;
+                        while !self.eof() && !self.starts_with("%}") {
+                            self.pos += 1;
+                        }
+                        if self.starts_with("%}") {
+                            self.pos += 2;
+                        }
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                continue;
+            }
+            if self.starts_with("{%") {
+                if self.peek_tag_keyword_exact("endcomment") {
+                    depth -= 1;
+                    if depth == 0 {
+                        // Consume closing `{% endcomment ... %}` properly for whitespace bookkeeping.
+                        self.parse_open_delim(false);
+                        self.skip_ws();
+                        self.pos += "endcomment".len();
+                        self.expect_close_tag_ignoring_markup()?;
+                        return Ok(());
+                    }
+                    // Nested endcomment: advance past `%}`
+                    self.pos += 2;
+                    while !self.eof() && !self.starts_with("%}") {
+                        self.pos += 1;
+                    }
+                    if self.starts_with("%}") {
+                        self.pos += 2;
+                    }
+                    continue;
+                }
+                if self.peek_tag_keyword_exact("comment") {
+                    depth += 1;
+                    self.pos += 2;
+                    while !self.eof() && !self.starts_with("%}") {
+                        self.pos += 1;
+                    }
+                    if self.starts_with("%}") {
+                        self.pos += 2;
+                    }
+                    continue;
+                }
+                if self.peek_tag_keyword_exact("raw") {
+                    // Consume opening raw tag and scan until `{% endraw ... %}`
+                    self.pos += 2;
+                    while !self.eof() && !self.starts_with("%}") {
+                        self.pos += 1;
+                    }
+                    if self.starts_with("%}") {
+                        self.pos += 2;
+                    }
+                    let mut closed = false;
+                    while !self.eof() {
+                        if self.starts_with("{%") && self.peek_tag_keyword_exact("endraw") {
+                            self.pos += 2;
+                            while !self.eof() && !self.starts_with("%}") {
+                                self.pos += 1;
+                            }
+                            if self.starts_with("%}") {
+                                self.pos += 2;
+                                closed = true;
+                                break;
+                            }
+                        }
+                        self.pos += 1;
+                    }
+                    if !closed {
+                        return self.err("'{% endraw %}' was expected");
+                    }
+                    continue;
+                }
+                // Any other tag: skip to `%}` if present.
+                self.pos += 2;
+                let tag_start = self.pos;
+                while !self.eof() && !self.starts_with("%}") {
+                    self.pos += 1;
+                }
+                if self.starts_with("%}") {
+                    self.pos += 2;
+                } else {
+                    self.pos = tag_start;
+                }
+                continue;
+            }
+            self.pos += 1;
+        }
+        self.err("'{% endcomment %}' was expected")
+    }
+
+    /// `LiquidTagCommentBodyParser` port for `comment` inside `{% liquid %}`.
+    fn consume_liquid_comment_body(&mut self) -> Result<()> {
+        let mut depth: usize = 1;
+        let mut in_raw = false;
+        let end = self.chars.len();
+
+        while self.pos < end {
+            let (name, name_start, name_end) = read_liquid_line_tag_name(&self.chars, self.pos, end);
+            if in_raw {
+                if name == "endraw" {
+                    in_raw = false;
+                }
+            } else if name == "comment" {
+                depth += 1;
+            } else if name == "endcomment" {
+                depth -= 1;
+                if depth == 0 {
+                    self.pos = name_end;
+                    self.expect_close_tag_ignoring_markup()?;
+                    return Ok(());
+                }
+            } else if name == "raw" {
+                in_raw = true;
+            }
+
+            let mut p = name_end;
+            while p < end
+                && self.chars[p] != '\n'
+                && !(self.chars[p] == '%' && p + 1 < end && self.chars[p + 1] == '}')
+            {
+                p += 1;
+            }
+            if p == end || self.chars[p] != '\n' {
+                self.pos = p;
+                break;
+            }
+            self.pos = p + 1;
+            let _ = name_start;
+        }
+
+        if in_raw {
+            return self.err("'{% endraw %}' was expected");
+        }
+        self.err("'{% endcomment %}' was expected")
+    }
+
+    /// `LiquidTagRawBodyParser` port for `raw` inside `{% liquid %}`.
+    fn consume_liquid_raw_body(&mut self) -> Result<String> {
+        let end = self.chars.len();
+        let mut p = skip_to_liquid_line_end(&self.chars, self.pos, end);
+        let body_start = p;
+
+        while p < end && self.chars[p] == '\n' {
+            let line_start = p + 1;
+            let (name, name_start, name_end) =
+                read_liquid_line_tag_name(&self.chars, line_start, end);
+            if name == "endraw" {
+                let all_ws = self.chars[line_start..name_start]
+                    .iter()
+                    .all(|&c| is_line_ws(c));
+                let body_end = if all_ws { line_start } else { name_start };
+                let text: String = self.chars[body_start..body_end].iter().collect();
+                self.pos = name_end;
+                self.expect_close_tag_ignoring_markup()?;
+                return Ok(text);
+            }
+            p = skip_to_liquid_line_end(&self.chars, name_end, end);
+        }
+
+        self.err("Not end tag found for {% raw %}")
+    }
+
     // ------------------------------------------------------------- block tags
 
     fn parse_if_like(&mut self, tag: &str) -> Result<Statement> {
+        self.enter_recursion(2)?;
+        let res = self.parse_if_like_inner(tag);
+        self.exit_recursion(2);
+        res
+    }
+
+    fn parse_if_like_inner(&mut self, tag: &str) -> Result<Statement> {
         let mut branches = Vec::new();
         let first = self.parse_logical_expression()?;
         self.expect_close_tag()?;
         let (body, _) = self.parse_statement_list(ListMode::Any)?;
-        branches.push(IfBranch { condition: first, body });
+        branches.push(IfBranch {
+            condition: first,
+            body,
+        });
 
         // The `elsif` chain.
         loop {
-            let save = self.pos;
-            if self.try_tag_keyword("elsif") {
-                match self.parse_logical_expression() {
-                    Ok(cond) => {
-                        self.expect_close_tag()?;
-                        let (body, _) = self.parse_statement_list(ListMode::Any)?;
-                        branches.push(IfBranch { condition: cond, body });
-                        continue;
-                    }
-                    Err(_) => {
-                        self.pos = save;
-                        break;
-                    }
-                }
+            if self.peek_tag_keyword("elsif") {
+                self.try_tag_keyword("elsif");
+                let cond = self.parse_logical_expression()?;
+                self.expect_close_tag()?;
+                let (body, _) = self.parse_statement_list(ListMode::Any)?;
+                branches.push(IfBranch {
+                    condition: cond,
+                    body,
+                });
+                continue;
             }
-            self.pos = save;
             break;
         }
 
-        // First `else` wins; trailing `else`/`elsif` blocks are consumed and
-        // ignored (`ElseBlocksWithTrailing`).
+        // First `else` wins; trailing `else`/`elsif` blocks are consumed and ignored.
         let mut else_body = None;
         let mut saw_else = false;
         loop {
-            let save = self.pos;
             if self.try_lenient_tag("else") {
                 let (body, _) = self.parse_statement_list(ListMode::Any)?;
                 if !saw_else {
@@ -622,18 +1078,10 @@ impl Parser {
                 }
                 continue;
             }
-            self.pos = save;
-            if self.try_tag_keyword("elsif") {
-                // `ElsifTagCapture`: skip anything up to the tag end.
-                while !self.eof() && !(self.starts_with("%}") || self.starts_with("-%}")) {
-                    self.pos += 1;
-                }
-                if self.parse_close_delim(false).unwrap_or(false) {
-                    let _ = self.parse_statement_list(ListMode::Any)?;
-                    continue;
-                }
+            if self.try_lenient_tag("elsif") {
+                let _ = self.parse_statement_list(ListMode::Any)?;
+                continue;
             }
-            self.pos = save;
             break;
         }
 
@@ -641,73 +1089,148 @@ impl Parser {
         self.expect_end_tag(end)?;
 
         Ok(if tag == "if" {
-            Statement::If { branches, else_body }
+            Statement::If {
+                branches,
+                else_body,
+            }
         } else {
-            Statement::Unless { branches, else_body }
+            Statement::Unless {
+                branches,
+                else_body,
+            }
         })
     }
 
     fn parse_case_tag(&mut self) -> Result<Option<Statement>> {
+        self.enter_recursion(2)?;
+        let res = self.parse_case_tag_inner();
+        self.exit_recursion(2);
+        res
+    }
+
+    fn parse_case_tag_inner(&mut self) -> Result<Option<Statement>> {
         let expr = self.parse_primary()?;
         self.expect_close_tag()?;
         let mut blocks: Vec<CaseBlock> = Vec::new();
+        let mut leading_text_is_blank = true;
+
+        // Consume optional text and comments before the first `when`/`else`/`endcase`.
+        // Text here is never rendered, but non-blank text makes the tag non-blank.
+        loop {
+            if self.liquid_depth > 0 {
+                self.skip_ws_all();
+                if self.peek() == Some('#') {
+                    while !self.eof() && !self.at_raw_tag_close() {
+                        self.pos += 1;
+                    }
+                    let _ = self.parse_close_delim(false);
+                    continue;
+                }
+                if self.try_tag_keyword("comment") {
+                    self.expect_close_tag_ignoring_markup()?;
+                    self.consume_comment_body()?;
+                    continue;
+                }
+                break;
+            }
+            // Outside `{% liquid %}`: consume any text up to `{%` (or `{{` — wait: Fluid's OptionalComments
+            // only matches OptionalComment and Text, stopping before `{%`).
+            if !self.eof() && !(self.starts_with("{%") || self.starts_with("{{")) {
+                let start = self.pos;
+                while !self.eof() && !(self.starts_with("{%") || self.starts_with("{{")) {
+                    if !is_liquid_whitespace(self.chars[self.pos]) {
+                        leading_text_is_blank = false;
+                    }
+                    self.pos += 1;
+                }
+                // Consume leading text (do not emit a statement, but track strip_next reset).
+                if self.pos > start {
+                    self.strip_next = false;
+                }
+                continue;
+            }
+            if self.starts_with("{%") && self.peek_tag_keyword_exact("comment") {
+                self.parse_open_delim(false);
+                self.skip_ws();
+                self.pos += "comment".len();
+                self.expect_close_tag_ignoring_markup()?;
+                self.consume_comment_body()?;
+                continue;
+            }
+            break;
+        }
 
         loop {
-            if self.try_optional_comment() {
+            if self.try_optional_case_comment()? {
                 continue;
             }
 
             if self.try_tag_keyword("when") {
                 let values = self.parse_case_values()?;
                 // Unexpected content on the `when` line is ignored.
-                while !self.eof() && !(self.starts_with("%}") || self.starts_with("-%}")) {
-                    self.pos += 1;
-                }
-                self.expect_close_tag()?;
+                self.expect_close_tag_ignoring_markup()?;
                 let (body, _) = self.parse_statement_list(ListMode::Any)?;
                 blocks.push(CaseBlock::When { values, body });
                 continue;
             }
 
-            let save = self.pos;
-            if self.try_tag_keyword("else") {
-                self.expect_close_tag()?;
+            if self.try_lenient_tag("else") {
                 let (body, _) = self.parse_statement_list(ListMode::Any)?;
                 blocks.push(CaseBlock::Else { body });
                 continue;
             }
-            self.pos = save;
             break;
         }
 
         self.expect_end_tag("endcase")?;
-        Ok(Some(Statement::Case { expr, blocks }))
+        Ok(Some(Statement::Case {
+            expr,
+            blocks,
+            leading_text_is_blank,
+        }))
     }
 
-    /// `{% comment %}...{% endcomment %}` between case blocks.
-    fn try_optional_comment(&mut self) -> bool {
-        let save = self.pos;
-        if self.try_tag_keyword("comment") {
-            if self.parse_close_delim(false).unwrap_or(false) {
-                let _ = self.consume_until_end_tag("endcomment");
-                return true;
+    fn try_optional_case_comment(&mut self) -> Result<bool> {
+        if self.liquid_depth > 0 {
+            let save = self.pos;
+            self.skip_ws_all();
+            if self.peek() == Some('#') {
+                while !self.eof() && !self.at_raw_tag_close() {
+                    self.pos += 1;
+                }
+                let _ = self.parse_close_delim(false);
+                return Ok(true);
             }
+            self.pos = save;
+            if self.try_tag_keyword("comment") {
+                self.expect_close_tag_ignoring_markup()?;
+                self.consume_comment_body()?;
+                return Ok(true);
+            }
+            return Ok(false);
         }
-        self.pos = save;
-        false
+        if self.starts_with("{%") && self.peek_tag_keyword_exact("comment") {
+            self.parse_open_delim(false);
+            self.skip_ws();
+            self.pos += "comment".len();
+            self.expect_close_tag_ignoring_markup()?;
+            self.consume_comment_body()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
-    /// `Separated(Terms.Text("or") | ",", Primary)`.
+    /// `Separated(Word("or") | ",", Primary.to_condition_operand())`.
     fn parse_case_values(&mut self) -> Result<Vec<Expression>> {
-        let mut values = vec![self.parse_primary()?];
+        let mut values = vec![self.parse_primary()?.to_condition_operand()];
         loop {
             let save = self.pos;
-            let sep = self.try_text("or") || self.try_text(",");
+            let sep = self.try_word("or") || self.try_char(',');
             if !sep {
                 break;
             }
             match self.parse_primary() {
-                Ok(expr) => values.push(expr),
+                Ok(expr) => values.push(expr.to_condition_operand()),
                 Err(_) => {
                     self.pos = save;
                     break;
@@ -718,30 +1241,67 @@ impl Parser {
     }
 
     fn parse_for_tag(&mut self) -> Result<Option<Statement>> {
-        let name = self.read_ident().ok_or_else(|| LiquidError::parse("Invalid 'for' tag"))?;
-        if !self.try_text("in") {
+        self.enter_recursion(2)?;
+        let res = self.parse_for_tag_inner();
+        self.exit_recursion(2);
+        res
+    }
+
+    fn parse_for_tag_inner(&mut self) -> Result<Option<Statement>> {
+        let name = self
+            .read_ident()
+            .ok_or_else(|| LiquidError::parse("Invalid 'for' tag"))?;
+        if !self.try_in_keyword() {
             return self.err("Invalid 'for' tag");
         }
+        let source_start = self.pos;
         let source = self.parse_primary()?;
+        let source_end = self.pos;
+        let source_name = get_collection_markup(&self.chars[source_start..source_end]);
 
-        let (limit, offset, reversed) = self.parse_for_modifiers()?;
-        self.expect_close_tag()?;
+        // Like Shopify strict / Fluid v3: `reversed` can ONLY come right after the collection.
+        let reversed = self.try_word("reversed");
+
+        // Zero or more `[','] ('limit:' val | 'offset:' val)` + optional single trailing `,`.
+        let mut limit = None;
+        let mut offset = None;
+        loop {
+            let save = self.pos;
+            let _ = self.try_char(',');
+            if self.try_word("limit") {
+                if self.try_char(':') {
+                    limit = Some(self.parse_loop_attribute_value()?);
+                    continue;
+                }
+                return self.err("Invalid attribute in for loop. Valid attributes are limit and offset");
+            }
+            if self.try_word("offset") {
+                if self.try_char(':') {
+                    offset = Some(self.parse_loop_attribute_value()?);
+                    continue;
+                }
+                return self.err("Invalid attribute in for loop. Valid attributes are limit and offset");
+            }
+            self.pos = save;
+            break;
+        }
+        let _ = self.try_char(',');
+        if !self.parse_close_delim(false)? {
+            return self.err("Invalid attribute in for loop. Valid attributes are limit and offset");
+        }
 
         let (body, _) = self.parse_statement_list(ListMode::Any)?;
         let mut else_body = None;
-        let save = self.pos;
-        if self.try_tag_keyword("else") {
-            self.expect_close_tag()?;
-            let (body, _) = self.parse_statement_list(ListMode::Any)?;
-            else_body = Some(body);
-        } else {
-            self.pos = save;
+        if self.try_lenient_tag("else") {
+            let (eb, _) = self.parse_statement_list(ListMode::Any)?;
+            else_body = Some(eb);
         }
         self.expect_end_tag("endfor")?;
 
         Ok(Some(Statement::For {
             name,
             source,
+            source_name,
             limit,
             offset,
             reversed,
@@ -750,79 +1310,59 @@ impl Parser {
         }))
     }
 
-    /// `[',' ] ('reversed' | 'limit:' primary | 'offset:' primary)* [',' ]`.
-    /// When a modifier repeats, the last one wins (matching
-    /// `ReadForStatementConfiguration`, which scans the list backwards).
-    fn parse_for_modifiers(&mut self) -> Result<(Option<Expression>, Option<Expression>, bool)> {
-        let mut limit = None;
-        let mut offset = None;
-        let mut reversed = false;
-        loop {
-            let save = self.pos;
-            self.try_char(',');
-            if self.try_text("reversed") {
-                reversed = true;
-                continue;
-            }
-            if self.try_text("limit") {
-                if self.try_char(':') {
-                    limit = Some(self.parse_primary()?);
-                    continue;
-                }
-            }
-            if self.try_text("offset") {
-                if self.try_char(':') {
-                    offset = Some(self.parse_primary()?);
-                    continue;
-                }
-            }
-            self.pos = save;
-            break;
+    /// `LoopAttributeValue = Number.Or(Primary)` so `offset:1limit:2` parses `1` as a number.
+    fn parse_loop_attribute_value(&mut self) -> Result<Expression> {
+        if let Some(val) = self.try_parse_number_or_big() {
+            return Ok(Expression::Literal(val));
         }
-        self.try_char(',');
-        Ok((limit, offset, reversed))
+        self.parse_primary()
     }
 
     fn parse_tablerow_tag(&mut self) -> Result<Option<Statement>> {
-        let name = self.read_ident().ok_or_else(|| LiquidError::parse("Invalid 'tablerow' tag"))?;
-        if !self.try_text("in") {
+        self.enter_recursion(2)?;
+        let res = self.parse_tablerow_tag_inner();
+        self.exit_recursion(2);
+        res
+    }
+
+    fn parse_tablerow_tag_inner(&mut self) -> Result<Option<Statement>> {
+        let name = self
+            .read_ident()
+            .ok_or_else(|| LiquidError::parse("Invalid 'tablerow' tag"))?;
+        if !self.try_in_keyword() {
             return self.err("Invalid 'tablerow' tag");
         }
-
-        // The source is a member expression or a range.
-        let save = self.pos;
         let source = self.parse_primary()?;
-        if !matches!(source, Expression::Member(_) | Expression::Range(_, _)) {
-            self.pos = save;
-            return self.err("Invalid 'tablerow' tag");
-        }
 
+        // Fluid v3 / Shopify: tablerow reads `cols:`, `limit:`, `offset:` anywhere and ignores other tokens.
         let mut cols = None;
         let mut limit = None;
         let mut offset = None;
-        loop {
+        while !self.eof() && !self.at_tag_end() {
             let save = self.pos;
-            self.try_char(',');
-            if self.try_text("cols") {
-                if self.try_char(':') {
-                    cols = Some(self.parse_primary()?);
-                    continue;
-                }
+            if self.try_word("cols") && self.try_char(':') {
+                cols = Some(self.parse_primary()?);
+                continue;
             }
-            if self.try_text("limit") {
-                if self.try_char(':') {
-                    limit = Some(self.parse_primary()?);
-                    continue;
-                }
+            self.pos = save;
+            if self.try_word("limit") && self.try_char(':') {
+                limit = Some(self.parse_primary()?);
+                continue;
             }
-            if self.try_text("offset") {
-                if self.try_char(':') {
-                    offset = Some(self.parse_primary()?);
+            self.pos = save;
+            if self.try_word("offset") && self.try_char(':') {
+                offset = Some(self.parse_primary()?);
+                continue;
+            }
+            self.pos = save;
+            // IgnoredLoopMarkup: `ident: primary` or a single character.
+            if self.read_ident().is_some() && self.try_char(':') {
+                if self.parse_primary().is_ok() {
                     continue;
                 }
             }
             self.pos = save;
-            break;
+            self.pos += 1;
         }
         self.expect_close_tag()?;
         let (body, _) = self.parse_statement_list(ListMode::Any)?;
@@ -843,18 +1383,22 @@ impl Parser {
         let mut with = None;
         let mut for_ = None;
         let mut alias = None;
-        let mut assigns: Vec<(String, Expression)> = Vec::new();
+        let assigns: Vec<(String, Expression)>;
 
-        if self.try_text("with") {
+        if self.try_word("with") {
             with = Some(self.parse_primary()?);
-            if self.try_text("as") {
+            if self.try_word("as") {
                 alias = self.read_ident();
             }
-        } else if self.try_text("for") {
+            self.try_char(',');
+            assigns = self.parse_assign_list()?;
+        } else if self.try_word("for") {
             for_ = Some(self.parse_primary()?);
-            if self.try_text("as") {
+            if self.try_word("as") {
                 alias = self.read_ident();
             }
+            self.try_char(',');
+            assigns = self.parse_assign_list()?;
         } else {
             self.try_char(',');
             assigns = self.parse_assign_list()?;
@@ -871,24 +1415,24 @@ impl Parser {
     }
 
     fn parse_render_tag(&mut self) -> Result<Option<Statement>> {
-        let name = self
-            .try_parse_string()
-            .ok_or_else(|| LiquidError::parse("Expected a string template name in the 'render' tag"))?;
+        let name = self.try_parse_string().ok_or_else(|| {
+            LiquidError::parse("A quoted string value is required for the render tag")
+        })?;
         let mut with = None;
         let mut for_ = None;
         let mut alias = None;
         let assigns: Vec<(String, Expression)>;
 
-        if self.try_text("with") {
+        if self.try_word("with") {
             with = Some(self.parse_primary()?);
-            if self.try_text("as") {
+            if self.try_word("as") {
                 alias = self.read_ident();
             }
             self.try_char(',');
             assigns = self.parse_assign_list()?;
-        } else if self.try_text("for") {
+        } else if self.try_word("for") {
             for_ = Some(self.parse_primary()?);
-            if self.try_text("as") {
+            if self.try_word("as") {
                 alias = self.read_ident();
             }
             self.try_char(',');
@@ -905,6 +1449,64 @@ impl Parser {
             alias,
             assigns,
         }))
+    }
+
+    fn parse_macro_tag(&mut self) -> Result<Option<Statement>> {
+        self.enter_recursion(2)?;
+        let res = self.parse_macro_tag_inner();
+        self.exit_recursion(2);
+        res
+    }
+
+    fn parse_macro_tag_inner(&mut self) -> Result<Option<Statement>> {
+        let name = self.read_ident().ok_or_else(|| {
+            LiquidError::parse("An identifier was expected after the 'macro' tag")
+        })?;
+        if !self.try_char('(') {
+            return self.err("An identifier was expected after the 'macro' tag");
+        }
+        let mut params: Vec<(String, Option<Expression>)> = Vec::new();
+        if !self.try_char(')') {
+            loop {
+                let param_name = self.read_ident().ok_or_else(|| {
+                    LiquidError::parse("Invalid 'macro' tag")
+                })?;
+                let default = if self.try_char('=') {
+                    Some(self.parse_primary()?)
+                } else {
+                    None
+                };
+                params.push((param_name, default));
+                if !self.try_char(',') {
+                    break;
+                }
+            }
+            if !self.try_char(')') {
+                return self.err("Invalid 'macro' tag");
+            }
+        }
+        self.expect_close_tag()?;
+        let (body, _) = self.parse_statement_list(ListMode::Any)?;
+        self.expect_end_tag("endmacro")?;
+        Ok(Some(Statement::Macro { name, params, body }))
+    }
+
+    fn parse_from_tag(&mut self) -> Result<Option<Statement>> {
+        let path = self.parse_primary()?;
+        let mut functions = Vec::new();
+        if self.try_word("import") {
+            loop {
+                let fn_name = self
+                    .read_ident()
+                    .ok_or_else(|| LiquidError::parse("Invalid 'from' tag"))?;
+                functions.push(fn_name);
+                if !self.try_char(',') {
+                    break;
+                }
+            }
+        }
+        self.expect_close_tag()?;
+        Ok(Some(Statement::From { path, functions }))
     }
 
     fn parse_assign_list(&mut self) -> Result<Vec<(String, Expression)>> {
@@ -928,46 +1530,43 @@ impl Parser {
         Ok(assigns)
     }
 
-    fn parse_liquid_block(&mut self) -> Result<Option<Statement>> {
-        self.skip_ws();
-        self.liquid_depth += 1;
+    fn parse_liquid_statement_list(&mut self, mode: ListMode) -> Result<(Vec<Statement>, Stop)> {
         let mut stmts = Vec::new();
         loop {
-            self.skip_ws();
-            if self.eof() {
-                self.liquid_depth -= 1;
-                return self.err("End of tag '%}' was expected");
-            }
-            if self.starts_with("%}") || self.starts_with("-%}") {
-                break;
+            self.skip_ws_all();
+            if self.eof() || self.starts_with("%}") || self.starts_with("-%}") {
+                return Ok((stmts, Stop::Eof));
             }
             if self.peek() == Some('#') {
-                while !self.eof() && self.peek() != Some('\n') {
+                while !self.eof() && !self.at_raw_tag_close() {
                     self.pos += 1;
                 }
                 continue;
             }
             let save = self.pos;
-            let Some(name) = self.read_ident() else {
-                self.pos = save;
-                self.liquid_depth -= 1;
-                return self.err("An identifier was expected after the '{%'");
+            let Some((name, _)) = read_tag_name_at(&self.chars, self.pos) else {
+                return self.err("An identifier was expected after '{%'");
             };
-            if !is_registered_tag(&name) && self.custom_block(&name).is_none() {
-                self.liquid_depth -= 1;
-                return self.err(format!("Unknown tag '{}'", name));
+            if mode == ListMode::Any && !self.is_registered_tag(&name) {
+                self.pos = save;
+                return Ok((stmts, Stop::Tag(name)));
             }
-            self.pos = save;
-            let stmt = self.parse_tag_statement()?;
-            if let Some(stmt) = stmt {
+            if let Some(stmt) = self.parse_tag_statement()? {
                 stmts.push(stmt);
             }
-            // Inside a liquid block each tag ends at a newline or at the
-            // block's closing `%}`.
-            self.skip_ws();
         }
+    }
+
+    fn parse_liquid_block(&mut self) -> Result<Option<Statement>> {
+        self.enter_recursion(2)?;
+        self.liquid_depth += 1;
+        let parsed = self.parse_liquid_statement_list(ListMode::Known);
         self.liquid_depth -= 1;
-        self.expect_close_tag()?;
+        self.exit_recursion(2);
+        let (stmts, _) = parsed?;
+        if self.liquid_depth == 0 {
+            self.expect_close_tag()?;
+        }
         Ok(Some(Statement::Liquid(stmts)))
     }
 
@@ -975,6 +1574,7 @@ impl Parser {
 
     pub(crate) fn parse_filter_expression(&mut self) -> Result<Expression> {
         let mut expr = self.parse_logical_expression()?;
+        let mut filter_count: usize = 0;
         loop {
             let save = self.pos;
             self.skip_ws();
@@ -984,12 +1584,14 @@ impl Parser {
             }
             self.pos += 1;
             let Some(name) = self.read_ident() else {
-                return self.err("An identifier was expected after the pipe");
+                return self.err("An identifier was expected after the '|' sign");
             };
             let mut args = Vec::new();
             if self.try_char(':') {
                 args = self.parse_arguments()?;
             }
+            filter_count += 1;
+            self.check_nesting_depth(self.recursion_depth + filter_count)?;
             expr = Expression::Filter {
                 input: Box::new(expr),
                 name,
@@ -1006,7 +1608,10 @@ impl Parser {
             if let Some(name) = self.read_ident() {
                 if self.try_char(':') {
                     let expr = self.parse_primary()?;
-                    args.push(FilterArgument { name: Some(name), expr });
+                    args.push(FilterArgument {
+                        name: Some(name),
+                        expr,
+                    });
                 } else {
                     self.pos = save;
                     let expr = self.parse_primary()?;
@@ -1029,20 +1634,19 @@ impl Parser {
         let mut pairs: Vec<(BinOp, Expression)> = Vec::new();
         loop {
             let save = self.pos;
-            self.skip_ws();
-            let op = if self.starts_with("or") {
+            let op = if self.try_word("or") {
                 BinOp::Or
-            } else if self.starts_with("and") {
+            } else if self.try_word("and") {
                 BinOp::And
             } else {
-                self.pos = save;
                 break;
             };
-            // `Terms.Text("or")`/`Terms.Text("and")` match literal prefixes;
-            // the whole operator term is dropped if the right side fails.
-            self.pos += if matches!(op, BinOp::Or) { 2 } else { 3 };
             match self.parse_combinatory() {
-                Ok(expr) => pairs.push((op, expr)),
+                Ok(expr) => {
+                    pairs.push((op, expr));
+                    self.check_nesting_depth(self.recursion_depth + pairs.len())?;
+                }
+                Err(e) if is_fatal_parse_error(&e) => return Err(e),
                 Err(_) => {
                     self.pos = save;
                     break;
@@ -1095,33 +1699,31 @@ impl Parser {
                 let right = self.parse_primary()?;
                 return Ok(Expression::Binary {
                     op,
-                    left: Box::new(left),
-                    right: Box::new(right),
+                    left: Box::new(left.to_condition_operand()),
+                    right: Box::new(right.to_condition_operand()),
                 });
             }
             self.pos = save;
             return Ok(left);
         }
 
-        // Word operators: an identifier followed by whitespace.
-        if let Some((word, end)) = read_ident_at(&self.chars, self.pos) {
-            if matches!(self.chars.get(end), Some(c) if c.is_whitespace()) {
-                let op = match word.as_str() {
-                    "contains" => Some(BinOp::Contains),
-                    "startswith" => Some(BinOp::StartsWith),
-                    "endswith" => Some(BinOp::EndsWith),
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    self.pos = end;
-                    self.skip_ws();
-                    let right = self.parse_primary()?;
-                    return Ok(Expression::Binary {
-                        op,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    });
-                }
+        // Word operators (`contains`, `startswith`, `endswith`) with word boundary
+        // (need not be followed by whitespace: `x contains"y"` is valid in Shopify / Fluid v3).
+        if let Some((word, end)) = read_tag_name_at(&self.chars, self.pos) {
+            let op = match word.as_str() {
+                "contains" => Some(BinOp::Contains),
+                "startswith" => Some(BinOp::StartsWith),
+                "endswith" => Some(BinOp::EndsWith),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.pos = end;
+                let right = self.parse_primary()?;
+                return Ok(Expression::Binary {
+                    op,
+                    left: Box::new(left.to_condition_operand()),
+                    right: Box::new(right.to_condition_operand()),
+                });
             }
         }
 
@@ -1143,65 +1745,65 @@ impl Parser {
         }
 
         // Member expression (with keyword mapping for single-segment names).
-        // Identifiers may start with a digit (`2foo`), so this is tried before
-        // the number parser.
         {
             let save = self.pos;
             if let Some(name) = self.read_ident() {
                 let mut segments = vec![MemberSegment::Identifier(name)];
                 self.parse_member_rest(&mut segments)?;
-                let expr = Expression::Member(segments);
-                if let Expression::Member(segments) = &expr {
-                    if segments.len() == 1 {
-                        if let MemberSegment::Identifier(id) = &segments[0] {
-                            match id.as_str() {
-                                "empty" => return Ok(Expression::Literal(Value::Empty)),
-                                "blank" => return Ok(Expression::Literal(Value::Blank)),
-                                "nil" | "null" => return Ok(Expression::Literal(Value::Nil)),
-                                "true" => return Ok(Expression::Literal(Value::Bool(true))),
-                                "false" => return Ok(Expression::Literal(Value::Bool(false))),
-                                _ => {}
-                            }
+                if segments.len() == 1 {
+                    if let MemberSegment::Identifier(id) = &segments[0] {
+                        match id.as_str() {
+                            "empty" => return Ok(Expression::EmptyLiteral),
+                            "blank" => return Ok(Expression::BlankLiteral),
+                            "nil" | "null" => return Ok(Expression::Literal(Value::Nil)),
+                            "true" => return Ok(Expression::Literal(Value::Bool(true))),
+                            "false" => return Ok(Expression::Literal(Value::Bool(false))),
+                            _ => {}
                         }
                     }
                 }
-                return Ok(expr);
+                return Ok(Expression::Member(segments));
             }
             self.pos = save;
         }
 
-        // Number literal.
-        if let Some(n) = self.try_parse_number() {
-            return Ok(Expression::Literal(Value::Number(n)));
+        // Number or BigNumber literal.
+        if let Some(val) = self.try_parse_number_or_big() {
+            return Ok(Expression::Literal(val));
         }
 
-        // Range `(a..b)`; grouping `(expr)` only when enabled.
+        // Range `(a..b)`; grouping `(expr)` (parsed before rejecting when disabled so recursion is guarded).
         if self.peek() == Some('(') {
             if let Some(expr) = self.try_parse_range()? {
                 return Ok(expr);
             }
-            if self.options.allow_parentheses {
-                self.skip_ws();
-                if self.peek() == Some('(') {
-                    self.pos += 1;
-                    let inner = self.parse_filter_expression()?;
-                    self.skip_ws();
-                    if self.peek() != Some(')') {
-                        return self.err("')' was expected");
-                    }
-                    self.pos += 1;
-                    return Ok(inner);
-                }
+            self.pos += 1;
+            self.enter_recursion(2)?;
+            let inner = self.parse_filter_expression();
+            self.exit_recursion(2);
+            let inner = inner?;
+            self.skip_ws();
+            if self.peek() != Some(')') {
+                return self.err("')' was expected");
             }
-            return self.err("Unexpected parentheses. The 'AllowParentheses' parser option is not enabled.");
+            self.pos += 1;
+            if !self.options.allow_parentheses {
+                return self.err(
+                    "Parentheses are not allowed in order to group expressions. To enable the feature use the 'AllowParentheses' option.",
+                );
+            }
+            return Ok(inner);
         }
 
-        self.err("Logical expression expected as the start of a filter expression")
+        self.err("A value was expected")
     }
 
     fn parse_bracketed_access(&mut self) -> Result<Expression> {
         self.pos += 1;
-        let index = self.parse_primary()?;
+        self.enter_recursion(2)?;
+        let index = self.parse_primary();
+        self.exit_recursion(2);
+        let index = index?;
         self.skip_ws();
         if self.peek() != Some(']') {
             return self.err("']' was expected");
@@ -1212,22 +1814,25 @@ impl Parser {
         Ok(Expression::Member(segments))
     }
 
-    fn parse_member(&mut self) -> Result<Expression> {
-        let name = self.read_ident().ok_or_else(|| LiquidError::parse("An identifier was expected"))?;
+    fn parse_member_only(&mut self) -> Result<Option<Expression>> {
+        let save = self.pos;
+        let Some(name) = self.read_ident() else {
+            self.pos = save;
+            return Ok(None);
+        };
         let mut segments = vec![MemberSegment::Identifier(name)];
         self.parse_member_rest(&mut segments)?;
-        Ok(Expression::Member(segments))
+        Ok(Some(Expression::Member(segments)))
     }
 
-    /// Parses trailing `.name` / `[expr]` segments. Note that `[` here does not
-    /// skip leading whitespace (matching `Literals.Char('[')`), so `foo [0]` is
-    /// not an indexer while `foo[0]` and `foo .bar` are. Failed segments are
-    /// backtracked, so `(a..b)` parses as a range rather than member `a.b`.
+    /// Parses trailing `.name`, `[expr]`, or `(args)` segments.
+    /// In Fluid v3, whitespace is allowed before `.`, `[`, and `(`.
     fn parse_member_rest(&mut self, segments: &mut Vec<MemberSegment>) -> Result<()> {
         loop {
+            let save = self.pos;
+            self.skip_ws();
             match self.peek() {
                 Some('.') => {
-                    let save = self.pos;
                     self.pos += 1;
                     match self.read_ident() {
                         Some(name) => segments.push(MemberSegment::Identifier(name)),
@@ -1238,9 +1843,11 @@ impl Parser {
                     }
                 }
                 Some('[') => {
-                    let save = self.pos;
                     self.pos += 1;
-                    match self.parse_primary() {
+                    self.enter_recursion(2)?;
+                    let idx_res = self.parse_primary();
+                    self.exit_recursion(2);
+                    match idx_res {
                         Ok(index) => {
                             self.skip_ws();
                             if self.peek() != Some(']') {
@@ -1250,16 +1857,68 @@ impl Parser {
                             self.pos += 1;
                             segments.push(MemberSegment::Indexer(index));
                         }
+                        Err(e) if is_fatal_parse_error(&e) => return Err(e),
                         Err(_) => {
                             self.pos = save;
                             break;
                         }
                     }
                 }
-                _ => break,
+                Some('(') => {
+                    if !self.options.allow_functions {
+                        return self.err(
+                            "Functions are not allowed. To enable the feature use the 'AllowFunctions' option.",
+                        );
+                    }
+                    self.pos += 1;
+                    self.enter_recursion(2)?;
+                    let args_res = self.parse_function_call_args();
+                    self.exit_recursion(2);
+                    let args = args_res?;
+                    if !self.try_char(')') {
+                        return self.err("')' was expected");
+                    }
+                    segments.push(MemberSegment::Call(args));
+                }
+                _ => {
+                    self.pos = save;
+                    break;
+                }
             }
         }
         Ok(())
+    }
+
+    fn parse_function_call_args(&mut self) -> Result<Vec<FilterArgument>> {
+        let mut args = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(')') {
+            return Ok(args);
+        }
+        loop {
+            let save = self.pos;
+            if let Some(name) = self.read_ident() {
+                if self.try_char('=') {
+                    let expr = self.parse_primary()?;
+                    args.push(FilterArgument {
+                        name: Some(name),
+                        expr,
+                    });
+                } else {
+                    self.pos = save;
+                    let expr = self.parse_primary()?;
+                    args.push(FilterArgument { name: None, expr });
+                }
+            } else {
+                self.pos = save;
+                let expr = self.parse_primary()?;
+                args.push(FilterArgument { name: None, expr });
+            }
+            if !self.try_char(',') {
+                break;
+            }
+        }
+        Ok(args)
     }
 
     fn try_parse_range(&mut self) -> Result<Option<Expression>> {
@@ -1269,28 +1928,25 @@ impl Parser {
             return Ok(None);
         }
         self.pos += 1;
-        let start = if matches!(self.peek(), Some(c) if is_ident_start(c)) {
-            Some(self.parse_member()?)
-        } else {
-            self.try_parse_number().map(|n| Expression::Literal(Value::Number(n)))
+        let from = match self.try_parse_range_bound()? {
+            Some(b) => b,
+            None => {
+                self.pos = save;
+                return Ok(None);
+            }
         };
-        let Some(start) = start else {
-            self.pos = save;
-            return Ok(None);
-        };
+        self.skip_ws();
         if !self.starts_with("..") {
             self.pos = save;
             return Ok(None);
         }
         self.pos += 2;
-        self.skip_ws();
-        let end = if let Some(n) = self.try_parse_number() {
-            Expression::Literal(Value::Number(n))
-        } else if matches!(self.peek(), Some(c) if is_ident_start(c)) {
-            self.parse_member()?
-        } else {
-            self.pos = save;
-            return Ok(None);
+        let to = match self.try_parse_range_bound()? {
+            Some(b) => b,
+            None => {
+                self.pos = save;
+                return Ok(None);
+            }
         };
         self.skip_ws();
         if self.peek() != Some(')') {
@@ -1298,70 +1954,144 @@ impl Parser {
             return Ok(None);
         }
         self.pos += 1;
-        Ok(Some(Expression::Range(Box::new(start), Box::new(end))))
+        let source = get_collection_markup(&self.chars[save..self.pos]);
+        Ok(Some(Expression::Range {
+            from: Box::new(from),
+            to: Box::new(to),
+            source,
+        }))
+    }
+
+    fn try_parse_range_bound(&mut self) -> Result<Option<Expression>> {
+        self.skip_ws();
+        // String bound
+        if let Some(s) = self.try_parse_string() {
+            return Ok(Some(Expression::Literal(Value::str(s))));
+        }
+        // Member bound (must start with ident start or digit followed by non-digit)
+        if let Some(expr) = self.parse_member_only()? {
+            return Ok(Some(expr));
+        }
+        // Number / BigNumber bound (truncated to integer per Fluid v3)
+        if let Some(val) = self.try_parse_number_or_big() {
+            let truncated = match val {
+                Value::Number(n) => Value::Number(n.trunc()),
+                Value::BigNumber(b) => {
+                    let s = b.render();
+                    let int_part = s.split('.').next().unwrap_or(&s);
+                    Value::BigNumber(BigNumber::parse(int_part).unwrap_or(b))
+                }
+                other => other,
+            };
+            return Ok(Some(Expression::Literal(truncated)));
+        }
+        Ok(None)
     }
 
     // ------------------------------------------------------------- primitives
 
     /// `IdentifierParser`: letters/digits/`_`/`-`, must contain a non-digit;
-    /// a trailing `-` is dropped when followed by `%` or `}`.
+    /// trailing `-` dropped before `%` or `}`; optional trailing `?` stripped when enabled.
     fn read_ident(&mut self) -> Option<String> {
         self.skip_ws();
-        let (name, end) = read_ident_at(&self.chars, self.pos)?;
+        let (name, end) = read_ident_at(
+            &self.chars,
+            self.pos,
+            self.options.allow_trailing_question_mark,
+        )?;
         self.pos = end;
         Some(name)
     }
 
-    /// `VariableSignatureParser`: digit-only names allowed (used by `assign`,
+    /// `VariableSignatureParser`: `\(?[\w\-\.\[\]]\)?+` (used by `assign`,
     /// `capture`, `increment`, `decrement`).
     fn read_var_sig(&mut self) -> Option<String> {
         self.skip_ws();
         let start = self.pos;
+        let mut size = 0usize;
         let mut last_dash = false;
-        let mut last_dash_pos = self.pos;
 
-        match self.peek() {
-            Some(c) if is_ident_start(c) || c.is_ascii_digit() => {}
-            _ => return None,
-        }
-        self.pos += 1;
-
-        while let Some(c) = self.peek() {
-            if is_ident_start(c) || c.is_ascii_digit() {
-                last_dash = false;
-            } else if c == '-' {
-                last_dash_pos = self.pos;
-                last_dash = true;
-            } else {
+        while self.pos + size < self.chars.len() {
+            let mut cur = self.chars[self.pos + size];
+            if cur == '(' {
+                if self.pos + size + 1 >= self.chars.len() {
+                    break;
+                }
+                let next = self.chars[self.pos + size + 1];
+                if !is_var_sig_char(next) {
+                    break;
+                }
+                size += 1;
+                cur = next;
+            } else if !is_var_sig_char(cur) {
                 break;
             }
-            self.pos += 1;
+
+            last_dash = cur == '-';
+            size += 1;
+
+            if self.pos + size < self.chars.len() && self.chars[self.pos + size] == ')' {
+                last_dash = false;
+                size += 1;
+            }
         }
 
-        let mut end = self.pos;
-        if last_dash && matches!(self.peek(), Some('%') | Some('}')) {
-            end = last_dash_pos;
-            self.pos = last_dash_pos;
+        if last_dash
+            && self.pos + size < self.chars.len()
+            && matches!(self.chars[self.pos + size], '%' | '}')
+        {
+            size -= 1;
         }
 
-        Some(self.chars[start..end].iter().collect())
+        if size == 0 {
+            return None;
+        }
+
+        self.pos += size;
+        Some(self.chars[start..self.pos].iter().collect())
     }
 
     fn try_parse_string(&mut self) -> Option<String> {
+        let save = self.pos;
         self.skip_ws();
         let quote = self.peek()?;
         if quote != '\'' && quote != '"' {
+            self.pos = save;
             return None;
         }
         self.pos += 1;
+
+        if !self.options.allow_string_escape_sequences {
+            // Fluid v3 default: no escape sequences; backslash is a plain character.
+            let content_start = self.pos;
+            while let Some(c) = self.peek() {
+                if c == quote {
+                    let s: String = self.chars[content_start..self.pos].iter().collect();
+                    self.pos += 1;
+                    return Some(s);
+                }
+                self.pos += 1;
+            }
+            self.pos = save;
+            return None;
+        }
+
+        // Escape sequences enabled (`AllowStringEscapeSequences = true`).
         let mut out = String::new();
         loop {
-            let c = self.bump()?;
+            let Some(c) = self.bump() else {
+                self.pos = save;
+                return None;
+            };
             if c == quote {
                 return Some(out);
             }
             if c == '\\' {
-                match self.bump()? {
+                let Some(esc) = self.bump() else {
+                    self.pos = save;
+                    return None;
+                };
+                match esc {
                     '0' => out.push('\0'),
                     'a' => out.push('\u{7}'),
                     'b' => out.push('\u{8}'),
@@ -1374,7 +2104,29 @@ impl Parser {
                     '\\' => out.push('\\'),
                     '\'' => out.push('\''),
                     '"' => out.push('"'),
-                    _ => return None, // unknown escapes fail to parse
+                    'u' => {
+                        let mut hex = String::with_capacity(4);
+                        for _ in 0..4 {
+                            if let Some(h) = self.bump() {
+                                hex.push(h);
+                            } else {
+                                self.pos = save;
+                                return None;
+                            }
+                        }
+                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                            if let Some(ch) = char::from_u32(code) {
+                                out.push(ch);
+                                continue;
+                            }
+                        }
+                        self.pos = save;
+                        return None;
+                    }
+                    _ => {
+                        self.pos = save;
+                        return None;
+                    }
                 }
             } else {
                 out.push(c);
@@ -1382,7 +2134,8 @@ impl Parser {
         }
     }
 
-    fn try_parse_number(&mut self) -> Option<Number> {
+    fn try_parse_number_or_big(&mut self) -> Option<Value> {
+        let save = self.pos;
         self.skip_ws();
         let start = self.pos;
         if matches!(self.peek(), Some('+') | Some('-')) {
@@ -1392,24 +2145,108 @@ impl Parser {
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
             self.pos += 1;
         }
+        let int_digits = self.pos - digits_start;
         if self.peek() == Some('.') && matches!(self.peek_at(1), Some(c) if c.is_ascii_digit()) {
             self.pos += 1;
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 self.pos += 1;
             }
         }
-        if self.pos == digits_start {
-            self.pos = start;
+        if int_digits == 0 {
+            self.pos = save;
             return None;
         }
         let text: String = self.chars[start..self.pos].iter().collect();
-        Number::parse_any(&text)
+        if let Some(n) = Number::parse_any(&text) {
+            return Some(Value::Number(n));
+        }
+        // Too large for Decimal -> Fluid v3 BigNumberValue (optional '-' + >= 29 integer digits).
+        if !text.starts_with('+') && int_digits >= 29 {
+            if let Some(b) = BigNumber::parse(&text) {
+                return Some(Value::BigNumber(b));
+            }
+        }
+        self.pos = save;
+        None
     }
 }
 
-/// Reads an identifier at `pos` using `IdentifierParser` rules. Returns the
-/// name and the position just after it.
-fn read_ident_at(chars: &[char], pos: usize) -> Option<(String, usize)> {
+fn is_fatal_parse_error(err: &LiquidError) -> bool {
+    let msg = err.message();
+    msg.contains("maximum parser recursion depth")
+        || msg.contains("nested too deeply to be parsed")
+        || msg.contains("Functions are not allowed")
+        || msg.contains("Parentheses are not allowed")
+}
+
+/// Reads a tag name (`#` or `[A-Za-z0-9_]+`) at `pos`.
+fn read_tag_name_at(chars: &[char], pos: usize) -> Option<(String, usize)> {
+    if chars.get(pos) == Some(&'#') {
+        return Some(("#".to_string(), pos + 1));
+    }
+    let mut i = pos;
+    while matches!(chars.get(i), Some(c) if is_word_char(*c)) {
+        i += 1;
+    }
+    if i == pos {
+        return None;
+    }
+    Some((chars[pos..i].iter().collect(), i))
+}
+
+/// Reads the tag name of a line inside `{% liquid %}` (skipping `liquid` prefixes).
+fn read_liquid_line_tag_name(chars: &[char], mut pos: usize, end: usize) -> (String, usize, usize) {
+    loop {
+        let mut name_start = pos;
+        while name_start < end && is_line_ws(chars[name_start]) {
+            name_start += 1;
+        }
+        pos = name_start;
+        while pos < end && is_word_char(chars[pos]) {
+            pos += 1;
+        }
+        let name: String = chars[name_start..pos].iter().collect();
+        if name != "liquid" {
+            return (name, name_start, pos);
+        }
+    }
+}
+
+fn skip_to_liquid_line_end(chars: &[char], mut pos: usize, end: usize) -> usize {
+    while pos < end
+        && chars[pos] != '\n'
+        && !(chars[pos] == '%' && pos + 1 < end && chars[pos + 1] == '}')
+    {
+        pos += 1;
+    }
+    pos
+}
+
+/// Strips whitespace outside quoted strings from collection markup (Fluid v3 `GetCollectionMarkup`).
+fn get_collection_markup(slice: &[char]) -> String {
+    let mut out = String::with_capacity(slice.len());
+    let mut quote = '\0';
+    for &c in slice {
+        if quote != '\0' {
+            if c == quote {
+                quote = '\0';
+            }
+        } else if c == '"' || c == '\'' {
+            quote = c;
+        } else if c.is_whitespace() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Reads an identifier at `pos` using Fluid v3 `IdentifierParser` rules.
+fn read_ident_at(
+    chars: &[char],
+    pos: usize,
+    allow_trailing_question_mark: bool,
+) -> Option<(String, usize)> {
     let mut i = pos;
     let mut non_digits = 0usize;
     let mut last_dash = false;
@@ -1422,16 +2259,23 @@ fn read_ident_at(chars: &[char], pos: usize) -> Option<(String, usize)> {
     }
     i += 1;
 
-    while let Some(c) = chars.get(i) {
-        if is_ident_start(*c) {
+    while let Some(&c) = chars.get(i) {
+        if is_ident_start(c) {
             non_digits += 1;
             last_dash = false;
-        } else if *c == '-' {
+        } else if c == '-' {
             last_dash_pos = i;
             non_digits += 1;
             last_dash = true;
         } else if c.is_ascii_digit() {
             last_dash = false;
+        } else if allow_trailing_question_mark && c == '?' {
+            // '?' ends the identifier and is stripped from the returned name.
+            if non_digits == 0 {
+                return None;
+            }
+            let name: String = chars[pos..i].iter().collect();
+            return Some((name, i + 1));
         } else {
             break;
         }
@@ -1450,3 +2294,67 @@ fn read_ident_at(chars: &[char], pos: usize) -> Option<(String, usize)> {
 
     Some((chars[pos..end].iter().collect(), end))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{ParserOptions, Template, TemplateContext, TemplateOptions};
+
+    fn render_liquid(template: &str) -> String {
+        let parser_options = ParserOptions {
+            allow_liquid_tag: true,
+            ..ParserOptions::default()
+        };
+        let parsed = Template::parse_with(template, parser_options).expect("parses");
+        let options = TemplateOptions {
+            allow_liquid_tag: true,
+            ..TemplateOptions::default()
+        };
+        let mut ctx = TemplateContext::new(&options);
+        parsed.render(&mut ctx).expect("renders")
+    }
+
+    #[test]
+    fn liquid_tag_supports_nested_blocks_and_comments() {
+        let tpl = r#"{% liquid
+  # inline comment
+  assign items = "a,b,c" | split: ","
+  for x in items
+    if x == "b"
+      echo "B"
+    elsif x == "c"
+      echo "C"
+    else
+      echo x
+    endif
+  endfor
+%}"#;
+        assert_eq!(render_liquid(tpl), "aBC");
+    }
+
+    #[test]
+    fn liquid_tag_supports_single_line_and_case() {
+        assert_eq!(render_liquid(r#"{% liquid echo "hi" %}"#), "hi");
+        let tpl = r#"{% liquid
+  assign v = 2
+  case v
+    # comment inside case
+    when 1
+      echo "one"
+    when 2
+      echo "two"
+    else
+      echo "other"
+  endcase
+%}"#;
+        assert_eq!(render_liquid(tpl), "two");
+    }
+
+    #[test]
+    fn liquid_tag_rejected_when_disabled() {
+        let err = Template::parse("{% liquid\n  echo 1\n%}")
+            .err()
+            .expect("expected parse error");
+        assert!(err.message().contains("End of tag"));
+    }
+}
+

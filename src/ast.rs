@@ -1,8 +1,6 @@
 //! The abstract syntax tree produced by the parser.
 //!
-//! Mirrors `Fluid/Ast/*`. One notable Fluid quirk is modeled here: the result
-//! of a binary expression *renders* as its left operand (`{{ 2 == 3 }}` prints
-//! `2`) while stringifying to `"true"`/`"false"` for filters.
+//! Mirrors Fluid v3 `Fluid/Ast/*`.
 
 use crate::context::TemplateContext;
 use crate::error::Result;
@@ -34,6 +32,8 @@ impl std::fmt::Debug for CustomBlock {
 pub enum MemberSegment {
     Identifier(String),
     Indexer(Expression),
+    /// Function/macro call segment: `fn(a, b = 1)`.
+    Call(Vec<FilterArgument>),
 }
 
 #[derive(Debug, Clone)]
@@ -58,9 +58,20 @@ pub struct FilterArgument {
 #[derive(Debug, Clone)]
 pub enum Expression {
     Literal(Value),
-    /// A variable with optional member/index segments.
+    /// The `empty` keyword literal: evaluates to `""` outside conditions,
+    /// promoted to `Value::Empty` as a direct comparison / `when` operand.
+    EmptyLiteral,
+    /// The `blank` keyword literal: evaluates to `""` outside conditions,
+    /// promoted to `Value::Blank` as a direct comparison / `when` operand.
+    BlankLiteral,
+    /// A variable with optional member/index/call segments.
     Member(Vec<MemberSegment>),
-    Range(Box<Expression>, Box<Expression>),
+    Range {
+        from: Box<Expression>,
+        to: Box<Expression>,
+        /// Raw markup of the bounds (for `forloop.name` and error messages).
+        source: String,
+    },
     Filter {
         input: Box<Expression>,
         name: String,
@@ -74,16 +85,30 @@ pub enum Expression {
 }
 
 impl Expression {
-    /// The .NET type name of the expression node. Used to reproduce `cycle`'s
-    /// counter keying for literal-only unnamed cycles.
-    pub fn type_name(&self) -> &'static str {
+    /// Whether this expression is the `empty` or `blank` keyword literal.
+    pub fn is_blank_or_empty_keyword(&self) -> bool {
+        matches!(self, Expression::EmptyLiteral | Expression::BlankLiteral)
+    }
+
+    /// Promotes `EmptyLiteral`/`BlankLiteral` to condition keywords (`Value::Empty`/`Value::Blank`).
+    pub fn to_condition_operand(self) -> Expression {
         match self {
-            Expression::Literal(_) => "LiteralExpression",
-            Expression::Member(_) => "MemberExpression",
-            Expression::Range(_, _) => "RangeExpression",
-            Expression::Filter { .. } => "FilterExpression",
-            Expression::Binary { .. } => "BinaryExpression",
+            Expression::EmptyLiteral => Expression::Literal(Value::Empty),
+            Expression::BlankLiteral => Expression::Literal(Value::Blank),
+            other => other,
         }
+    }
+
+    /// Whether this expression is a promoted `Value::Empty` or `Value::Blank` literal.
+    pub fn is_promoted_keyword(&self) -> bool {
+        matches!(self, Expression::Literal(Value::Empty | Value::Blank))
+    }
+
+    pub fn is_literal(&self) -> bool {
+        matches!(
+            self,
+            Expression::Literal(_) | Expression::EmptyLiteral | Expression::BlankLiteral
+        )
     }
 
     pub fn is_member(&self) -> bool {
@@ -137,10 +162,14 @@ pub enum Statement {
     Case {
         expr: Expression,
         blocks: Vec<CaseBlock>,
+        /// Whether text between `{% case ... %}` and the first `{% when %}` was blank.
+        leading_text_is_blank: bool,
     },
     For {
         name: String,
         source: Expression,
+        /// Whitespace-stripped source expression markup for `forloop.name`.
+        source_name: String,
         limit: Option<Expression>,
         offset: Option<Expression>,
         reversed: bool,
@@ -160,6 +189,8 @@ pub enum Statement {
     Cycle {
         group: Option<Expression>,
         values: Vec<Expression>,
+        /// Unique per-statement ID for unnamed non-literal cycle tags.
+        statement_id: usize,
     },
     IfChanged {
         body: Vec<Statement>,
@@ -168,8 +199,8 @@ pub enum Statement {
     Continue,
     /// `{% comment %}` blocks and `#` inline comments render nothing.
     Comment,
-    /// `{% doc %}` blocks render nothing.
-    Doc,
+    /// `{% doc %}` blocks render nothing; empty doc is whitespace-only, non-empty is not.
+    Doc(String),
     Raw(String),
     Liquid(Vec<Statement>),
     Include {
@@ -185,6 +216,17 @@ pub enum Statement {
         for_: Option<Expression>,
         alias: Option<String>,
         assigns: Vec<(String, Expression)>,
+    },
+    /// `{% macro name(p1, p2 = default) %} ... {% endmacro %}`
+    Macro {
+        name: String,
+        params: Vec<(String, Option<Expression>)>,
+        body: Vec<Statement>,
+    },
+    /// `{% from path [import a, b] %}`
+    From {
+        path: Expression,
+        functions: Vec<String>,
     },
     /// A custom block tag registered with `ParserOptions::custom_blocks`.
     CustomBlock {

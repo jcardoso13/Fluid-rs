@@ -1,33 +1,94 @@
 //! The runtime value model.
 //!
-//! This mirrors `Fluid/Values/*`: the `FluidValues` type enum, truthiness,
-//! string coercion, number coercion, equality, ordering, member/index access
-//! and rendering. All the quirks of the .NET implementation are preserved
-//! (only `nil`/`false`/undefined are falsy, `==` is asymmetric for empty
-//! collections, comparison errors differ per operator direction, ...).
+//! This mirrors Fluid v3's `Fluid/Values/*`: the `FluidValues` type enum,
+//! truthiness, string coercion, Ruby-compatible number coercion, equality,
+//! ordering, member/index access, `RangeValue`, `BigNumberValue`, `SelfValue`,
+//! `FunctionValue`, `DateTimeValue`, and rendering.
 
+use crate::ast::Statement;
+use crate::bigint::BigNumber;
+use crate::context::TemplateContext;
+use crate::error::{LiquidError, Result};
+use crate::filters::FilterArgs;
 use crate::number::Number;
 use crate::output::{Encoder, Output};
-use crate::error::{LiquidError, Result};
-use chrono::{DateTime, FixedOffset, TimeZone, Timelike, Utc};
+use crate::unicode::{inspect_value, parse_ruby_number};
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use std::cmp::Ordering as CmpOrdering;
+use std::fmt;
 use std::sync::Arc;
 
 pub type DateValue = DateTime<FixedOffset>;
+pub type RangeValue = RangeData;
+
+/// The timezone provenance of a `DateTimeValue`, mirroring Fluid v3 `DateTimeZone`.
+/// Controls `%Z` formatting and whether offset `+0000` renders as `UTC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateTimeZone {
+    /// Inherit the template context's time zone (default for `Value::Date`).
+    Context,
+    /// Created from a UTC `DateTime` (`Time.utc` -> renders `"UTC"` when offset is 0).
+    Utc,
+    /// Explicitly converted to an IANA time zone via the `time_zone` filter.
+    Zone(chrono_tz::Tz),
+}
+
+/// Formats a `DateValue` like Ruby's `Time#to_s` / Fluid v3 `DateTimeValue.Format`:
+/// `yyyy-MM-dd HH:mm:ss ±HHMM`, or `yyyy-MM-dd HH:mm:ss UTC` when `utc && offset == 0`.
+pub fn format_date_ruby(dt: &DateValue, utc: bool) -> String {
+    let base = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    let offset_secs = dt.offset().local_minus_utc();
+    if utc && offset_secs == 0 {
+        return format!("{base} UTC");
+    }
+    let sign = if offset_secs < 0 { '-' } else { '+' };
+    let abs = offset_secs.unsigned_abs();
+    let hours = abs / 3600;
+    let mins = (abs % 3600) / 60;
+    format!("{base} {sign}{hours:02}{mins:02}")
+}
 
 /// A string value and its "already encoded" flag. `escape`, `escape_once` and
 /// `raw` manipulate the flag; it controls whether the template encoder is
 /// applied when the value is written to the output.
+///
+/// `raw_bytes` optionally preserves non-UTF-8 bytes produced by `base64_decode` /
+/// `base64_url_safe_decode` so re-encoding with `base64_encode` round-trips.
 #[derive(Debug, Clone)]
 pub struct StrValue {
     pub text: Arc<str>,
     pub encode: bool,
+    pub raw_bytes: Option<Arc<[u8]>>,
 }
 
 impl StrValue {
     pub fn new(text: impl Into<String>, encode: bool) -> Self {
-        StrValue { text: Arc::from(text.into()), encode }
+        StrValue {
+            text: Arc::from(text.into()),
+            encode,
+            raw_bytes: None,
+        }
+    }
+
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(s) => StrValue {
+                text: Arc::from(s),
+                encode: true,
+                raw_bytes: None,
+            },
+            Err(err) => {
+                let raw = err.into_bytes();
+                let lossy = String::from_utf8_lossy(&raw).into_owned();
+                StrValue {
+                    text: Arc::from(lossy),
+                    encode: true,
+                    raw_bytes: Some(Arc::from(raw.into_boxed_slice())),
+                }
+            }
+        }
     }
 }
 
@@ -80,6 +141,82 @@ impl FromIterator<(String, Value)> for Dict {
             dict.insert(k, v);
         }
         dict
+    }
+}
+
+/// A range of integers `(start..end)`, mirroring Fluid v3 `RangeValue`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeData {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl RangeData {
+    pub fn new(start: i64, end: i64) -> Result<Self> {
+        if end >= start {
+            let count = (end as i128) - (start as i128) + 1;
+            if count > i32::MAX as i128 {
+                return Err(LiquidError::runtime(format!(
+                    "Range '{start}..{end}' is too large."
+                )));
+            }
+        }
+        Ok(RangeData { start, end })
+    }
+
+    pub fn count(&self) -> usize {
+        if self.end < self.start {
+            0
+        } else {
+            ((self.end as i128) - (self.start as i128) + 1) as usize
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.end < self.start
+    }
+
+    pub fn at(&self, index: usize) -> Value {
+        Value::int(self.start + index as i64)
+    }
+
+    pub fn to_vec(&self) -> Vec<Value> {
+        let n = self.count();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(Value::int(self.start + i as i64));
+        }
+        out
+    }
+}
+
+/// A callable function or `{% macro %}` value, mirroring Fluid v3 `FunctionValue`.
+pub type NativeFunctionFn =
+    dyn Fn(&FilterArgs, &mut TemplateContext) -> Result<Value> + Send + Sync;
+
+#[derive(Clone)]
+pub enum FunctionData {
+    Macro {
+        /// Parameter names and their evaluated default values (captured at macro definition time).
+        params: Vec<(String, Value)>,
+        statements: Arc<Vec<Statement>>,
+        texts: Arc<[crate::ast::TextSpan]>,
+    },
+    Native(Arc<NativeFunctionFn>),
+}
+
+impl fmt::Debug for FunctionData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FunctionData::Macro { params, .. } => {
+                f.debug_struct("Macro").field("params", params).finish()
+            }
+            FunctionData::Native(_) => f.write_str("Native(<fn>)"),
+        }
     }
 }
 
@@ -173,12 +310,23 @@ pub enum Value {
     Empty,
     Bool(bool),
     Number(Number),
+    /// Numbers outside `Decimal` range or IEEE floats (`Infinity`, `-Infinity`, `NaN`, `1e30`).
+    BigNumber(BigNumber),
     Str(StrValue),
     Array(Arc<Vec<Value>>),
+    /// Integer range `(start..end)`, distinct from `Array` in Fluid v3.
+    Range(RangeData),
     Dict(Arc<Dict>),
+    /// A moment inheriting context timezone (kept as 1-tuple for API compatibility).
     Date(DateValue),
+    /// A moment with explicit timezone provenance (UTC or `time_zone` filter).
+    DateZoned(DateValue, DateTimeZone),
     ForLoop(Arc<ForLoopData>),
     TableRowLoop(Arc<TableRowData>),
+    /// The `self` object (`Liquid::SelfDrop`), storing the frame ID of the template/partial it belongs to.
+    SelfRef(usize),
+    /// A callable macro or native function (`FunctionValue`).
+    Function(Arc<FunctionData>),
     /// The result of a binary expression: it *renders* as `left`, stringifies
     /// to `"true"`/`"false"` and delegates equality/number/member access to
     /// `left` (`BinaryExpressionFluidValue`).
@@ -198,6 +346,15 @@ impl Value {
         Value::Number(n)
     }
 
+    pub fn big_number(bn: BigNumber) -> Value {
+        if let BigNumber::Int(ref bi) = bn {
+            if let Some(d) = bi.to_decimal() {
+                return Value::Number(Number(d));
+            }
+        }
+        Value::BigNumber(bn)
+    }
+
     pub fn int(v: i64) -> Value {
         Value::Number(Number::from_i64(v))
     }
@@ -214,12 +371,52 @@ impl Value {
         Value::Array(Arc::new(Vec::new()))
     }
 
+    pub fn range(start: i64, end: i64) -> Result<Value> {
+        Ok(Value::Range(RangeData::new(start, end)?))
+    }
+
     pub fn dict(dict: Dict) -> Value {
         Value::Dict(Arc::new(dict))
     }
 
     pub fn date(dt: DateValue) -> Value {
         Value::Date(dt)
+    }
+
+    pub fn date_utc(dt: DateValue) -> Value {
+        Value::DateZoned(dt, DateTimeZone::Utc)
+    }
+
+    pub fn date_in_zone(dt: DateValue, tz: chrono_tz::Tz) -> Value {
+        Value::DateZoned(dt, DateTimeZone::Zone(tz))
+    }
+
+    pub fn function(func: FunctionData) -> Value {
+        Value::Function(Arc::new(func))
+    }
+
+    pub fn native_function<F>(func: F) -> Value
+    where
+        F: Fn(&FilterArgs, &mut TemplateContext) -> Result<Value> + Send + Sync + 'static,
+    {
+        Value::Function(Arc::new(FunctionData::Native(Arc::new(func))))
+    }
+
+    /// Extracts the date value and timezone provenance if this is a date.
+    pub fn as_date(&self) -> Option<(DateValue, DateTimeZone)> {
+        match self {
+            Value::Date(dt) => Some((*dt, DateTimeZone::Context)),
+            Value::DateZoned(dt, tz) => Some((*dt, *tz)),
+            _ => None,
+        }
+    }
+
+    pub fn is_number(&self) -> bool {
+        matches!(self, Value::Number(_) | Value::BigNumber(_))
+    }
+
+    pub fn is_array_like(&self) -> bool {
+        matches!(self, Value::Array(_) | Value::Range(_))
     }
 
     /// `FluidValue.IsNil`: nil, undefined, blank and empty.
@@ -233,7 +430,8 @@ impl Value {
     }
 
     /// `ToBooleanValue`: only nil, undefined and false are falsy. Notably `0`,
-    /// `""`, `blank` and `empty` are truthy; the for-loop helpers are falsy.
+    /// `""`, `blank`, `empty`, `self`, ranges, and functions are truthy;
+    /// the for-loop helpers are falsy.
     pub fn to_bool(&self) -> bool {
         match self {
             Value::Nil | Value::Undefined => false,
@@ -244,45 +442,44 @@ impl Value {
         }
     }
 
-    /// `ToNumberValue` (decimal everywhere).
+    /// Fluid v3 `ToNumberValue`: numbers convert directly, strings parse via Ruby
+    /// number coercion (`"12abc" -> 12`, `"-1.5" -> -1.5`), everything else is `0`
+    /// (except loop helpers which return their length).
     pub fn to_number(&self) -> Number {
         match self {
-            Value::Nil | Value::Undefined | Value::Blank | Value::Empty => Number::zero(),
-            Value::Bool(b) => Number::from_bool(*b),
             Value::Number(n) => *n,
-            Value::Str(s) => {
-                if s.text.is_empty() {
-                    Number::zero()
-                } else {
-                    Number::parse_any(&s.text).unwrap_or_else(Number::zero)
+            Value::BigNumber(bn) => bn.to_decimal().map(Number).unwrap_or_else(Number::zero),
+            Value::Str(s) => match parse_ruby_number(&s.text) {
+                crate::unicode::ParsedNumber::Decimal(n) => n,
+                crate::unicode::ParsedNumber::Big(bn) => {
+                    bn.to_decimal().map(Number).unwrap_or_else(Number::zero)
                 }
-            }
-            Value::Array(items) => Number::from_usize(items.len()),
-            Value::Dict(d) => Number::from_usize(d.len()),
-            Value::Date(dt) => Number(date_ticks(dt)),
+            },
             Value::ForLoop(f) => Number::from_usize(f.length),
             Value::TableRowLoop(t) => Number::from_usize(t.length),
             Value::Binary(left, _) => left.to_number(),
+            _ => Number::zero(),
         }
     }
 
-    /// `IsInteger`: a scale-0 number, or a non-nil value whose string form
-    /// parses as a 32-bit integer.
+    /// `IsInteger`: a scale-0 number, or a `BigNumber::Int`, or a non-nil value
+    /// whose string form parses as a 64-bit integer.
     pub fn is_integer(&self) -> bool {
         match self {
             Value::Number(n) => n.is_integer(),
+            Value::BigNumber(bn) => bn.is_integral(),
             Value::Nil | Value::Undefined | Value::Blank | Value::Empty => false,
             _ => self.to_string_value().parse::<i64>().is_ok(),
         }
     }
 
-    /// `ToStringValue()`: the culture-independent string form. Note this can
-    /// differ from the rendered form (`WriteToAsync`).
+    /// `ToStringValue()`: mirrors Fluid v3 per-value string conversion.
     pub fn to_string_value(&self) -> String {
         match self {
             Value::Nil | Value::Undefined | Value::Blank | Value::Empty => String::new(),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Number(n) => n.to_string_value(),
+            Value::BigNumber(bn) => bn.render(),
             Value::Str(s) => s.text.to_string(),
             Value::Array(items) => {
                 let mut out = String::new();
@@ -291,33 +488,25 @@ impl Value {
                 }
                 out
             }
-            Value::Dict(d) => {
-                let mut out = String::from("{");
-                for (i, (k, v)) in d.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push('"');
-                    out.push_str(k);
-                    out.push_str("\":");
-                    out.push_str(&v.to_string_value());
-                }
-                out.push('}');
-                out
-            }
-            Value::Date(dt) => date_to_string(dt),
+            Value::Range(r) => format!("{}..{}", r.start, r.end),
+            Value::Dict(_) => inspect_value(self, 0),
+            Value::Date(dt) => format_date_ruby(dt, false),
+            Value::DateZoned(dt, tz) => format_date_ruby(dt, matches!(tz, DateTimeZone::Utc)),
             Value::ForLoop(_) => "forloop".to_string(),
             Value::TableRowLoop(_) => "tablerowloop".to_string(),
+            Value::SelfRef(_) => "Liquid::SelfDrop".to_string(),
+            Value::Function(_) => String::new(),
             Value::Binary(_, result) => if *result { "true" } else { "false" }.to_string(),
         }
     }
 
-    /// `WriteToAsync`: the rendered form of the value.
+    /// `WriteToAsync`: the rendered form of the value (Fluid v3).
     pub fn write_to(&self, output: &mut Output, encoder: &dyn Encoder) -> Result<()> {
         match self {
             Value::Nil | Value::Undefined | Value::Blank | Value::Empty => Ok(()),
             Value::Bool(b) => output.write(&encoder.encode(if *b { "true" } else { "false" })),
             Value::Number(n) => output.write(&encoder.encode(&n.render())),
+            Value::BigNumber(bn) => output.write(&encoder.encode(&bn.render())),
             Value::Str(s) => {
                 if s.encode {
                     output.write(&encoder.encode(&s.text))
@@ -326,34 +515,43 @@ impl Value {
                 }
             }
             Value::Array(items) => {
-                // Elements of an array are written unencoded.
+                // Fluid v3: array elements are written through their own WriteToAsync (with encoding).
                 for item in items.iter() {
-                    output.write(&item.to_string_value())?;
+                    item.write_to(output, encoder)?;
                 }
                 Ok(())
             }
-            Value::Dict(_) => output.write(&encoder.encode(&self.to_string_value())),
-            Value::Date(dt) => output.write(&date_to_string(dt)),
-            Value::ForLoop(_) | Value::TableRowLoop(_) => Ok(()),
+            Value::Range(r) => output.write(&encoder.encode(&format!("{}..{}", r.start, r.end))),
+            Value::Dict(_) => output.write(&encoder.encode(&inspect_value(self, 0))),
+            Value::Date(dt) => output.write(&format_date_ruby(dt, false)),
+            Value::DateZoned(dt, tz) => {
+                output.write(&format_date_ruby(dt, matches!(tz, DateTimeZone::Utc)))
+            }
+            Value::ForLoop(_) | Value::TableRowLoop(_) | Value::Function(_) => Ok(()),
+            Value::SelfRef(_) => output.write(&encoder.encode("Liquid::SelfDrop")),
             Value::Binary(left, _) => left.write_to(output, encoder),
         }
     }
 
-    /// `Equals(FluidValue)`: note this is asymmetric — the left operand's type
-    /// decides the rules (e.g. `[] == nil` is true but `nil == []` is false).
+    /// Fluid v3 `Equals(FluidValue)`:
+    /// - `[] == nil`, `{} == nil`, `"" == nil` are all `false`.
+    /// - `[] == empty`, `[] == blank`, `{} == empty`, `{} == blank` are `true`.
+    /// - `Range` equals ONLY a `Range` with the same `(start, end)`.
+    /// - `BigNumber` compares value-wise with `Number` and `BigNumber`.
     pub fn equals(&self, other: &Value) -> bool {
         match self {
-            Value::Number(n) => {
-                if matches!(other, Value::Blank | Value::Nil | Value::Empty) {
-                    return false;
-                }
-                match other {
-                    Value::Number(m) => n == m,
-                    _ => false,
-                }
-            }
+            Value::Number(n) => match other {
+                Value::Number(m) => n == m,
+                Value::BigNumber(bn) => bn.equals_decimal(n.0),
+                _ => false,
+            },
+            Value::BigNumber(bn) => match other {
+                Value::Number(m) => bn.equals_decimal(m.0),
+                Value::BigNumber(obn) => bn.equals(obn),
+                _ => false,
+            },
             Value::Str(s) => match other {
-                Value::Blank | Value::Nil | Value::Empty => other.equals(self),
+                Value::Blank | Value::Nil | Value::Undefined | Value::Empty => other.equals(self),
                 Value::Str(o) => s.text == o.text,
                 _ => false,
             },
@@ -365,7 +563,7 @@ impl Value {
             Value::Nil | Value::Undefined => match other {
                 Value::Empty => false,
                 Value::Nil | Value::Undefined | Value::Blank => true,
-                _ => other.to_object().is_none(),
+                _ => false,
             },
             Value::Blank => match other {
                 Value::Blank | Value::Nil | Value::Undefined => true,
@@ -381,89 +579,140 @@ impl Value {
                 Value::Str(s) => s.text.is_empty(),
                 Value::Array(items) => items.is_empty(),
                 Value::Dict(d) => d.is_empty(),
-                Value::Blank | Value::Nil | Value::Undefined => false,
                 _ => false,
             },
             Value::Array(items) => match other {
                 Value::Array(o) => {
                     items.len() == o.len() && items.iter().zip(o.iter()).all(|(a, b)| a.equals(b))
                 }
-                Value::Nil | Value::Undefined | Value::Blank | Value::Empty => items.is_empty(),
+                Value::Blank | Value::Empty => items.is_empty(),
                 _ => false,
             },
+            Value::Range(r) => matches!(other, Value::Range(o) if r == o),
             Value::Dict(d) => match other {
                 Value::Dict(o) => {
                     d.len() == o.len()
                         && d.iter()
                             .all(|(k, v)| o.get(k).map(|ov| v.equals(ov)).unwrap_or(false))
                 }
-                Value::Nil | Value::Undefined | Value::Blank | Value::Empty => d.is_empty(),
+                Value::Blank | Value::Empty => d.is_empty(),
                 _ => false,
             },
-            Value::Date(dt) => match other {
-                Value::Date(o) => dt == o,
-                _ => false,
-            },
-            Value::ForLoop(_) | Value::TableRowLoop(_) => false,
+            Value::Date(dt) | Value::DateZoned(dt, _) => {
+                matches!(other.as_date(), Some((o, _)) if *dt == o)
+            }
+            Value::SelfRef(frame) => matches!(other, Value::SelfRef(o) if frame == o),
+            Value::ForLoop(_) | Value::TableRowLoop(_) | Value::Function(_) => false,
             Value::Binary(left, _) => left.equals(other),
         }
     }
 
-    /// `Equals(object)`: the CLR equality overload used by `contains` on
-    /// dictionaries. `ToObjectValue()` unwraps values to raw CLR objects, and
-    /// the type checks fail for most combinations — in practice only two dates
-    /// compare equal here.
-    pub fn equals_raw_object(&self, other: &Value) -> bool {
-        match self {
-            Value::Date(dt) => matches!(other, Value::Date(o) if dt == o),
-            _ => false,
-        }
-    }
-
-    /// Ordering for `<`, `<=`, `>`, `>=`.
+    /// Ordering for `<`, `<=`, `>`, `>=` (Fluid v3 `LowerThanBinaryExpression` /
+    /// `GreaterThanBinaryExpression` / `DateComparer`).
     ///
-    /// Returns `Ok(None)` when the pair is unorderable and the expression
-    /// should yield a falsy nil (any left operand that is not a number or
-    /// string). Throws for mismatched number/string pairs, with the asymmetric
-    /// error messages of the reference implementation.
-    pub fn compare(&self, other: &Value, greater: bool) -> Result<Option<CmpOrdering>> {
-        if self.is_nil() || other.is_nil() {
-            // Handled by the caller (strict => false, else both nil).
-            return Ok(None);
-        }
+    /// Returns `Ok(None)` when the pair is unorderable and the expression yields
+    /// `Binary(Nil, false)`. Throws `LiquidError` for invalid cross-type comparisons.
+    pub fn compare(&self, other: &Value) -> Result<Option<CmpOrdering>> {
         match self {
-            Value::Number(_) => {
-                if !matches!(other, Value::Number(_)) {
-                    return Err(LiquidError::runtime(if greater {
-                        "comparison of Integer with other type failed".to_string()
+            Value::Number(n) => match other {
+                Value::Number(m) => Ok(Some(n.cmp_value(m))),
+                Value::BigNumber(bn) => {
+                    if bn.is_nan() {
+                        Ok(None)
                     } else {
-                        "comparison of Integer with String failed".to_string()
-                    }));
+                        Ok(Some(bn.compare_with_decimal(n.0).reverse()))
+                    }
                 }
-                Ok(Some(self.to_number().cmp_value(&other.to_number())))
-            }
-            Value::Str(_) => {
-                if !matches!(other, Value::Str(_)) {
-                    return Err(LiquidError::runtime(if greater {
-                        "comparison of String with other type failed".to_string()
+                Value::Str(_) => {
+                    Err(LiquidError::runtime("comparison of Integer with String failed"))
+                }
+                Value::Date(_) | Value::DateZoned(_, _) => {
+                    let cls = if n.is_integer() { "Integer" } else { "Float" };
+                    Err(LiquidError::runtime(format!("comparison of {cls} with Time failed")))
+                }
+                _ => Ok(None),
+            },
+            Value::BigNumber(bn) => match other {
+                Value::Number(m) => {
+                    if bn.is_nan() {
+                        Ok(None)
                     } else {
-                        "comparison of String with Integer failed".to_string()
-                    }));
+                        Ok(Some(bn.compare_with_decimal(m.0)))
+                    }
                 }
-                Ok(Some(self.to_string_value().cmp(&other.to_string_value())))
-            }
+                Value::BigNumber(obn) => {
+                    if bn.is_nan() || obn.is_nan() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(bn.compare(obn)))
+                    }
+                }
+                Value::Str(_) => {
+                    Err(LiquidError::runtime("comparison of Integer with String failed"))
+                }
+                Value::Date(_) | Value::DateZoned(_, _) => {
+                    let cls = if bn.is_integral() { "Integer" } else { "Float" };
+                    Err(LiquidError::runtime(format!("comparison of {cls} with Time failed")))
+                }
+                _ => Ok(None),
+            },
+            Value::Str(s) => match other {
+                Value::Str(o) => Ok(Some(s.text.cmp(&o.text))),
+                Value::Number(_) | Value::BigNumber(_) => {
+                    Err(LiquidError::runtime("comparison of String with Integer failed"))
+                }
+                Value::Date(_) | Value::DateZoned(_, _) => {
+                    Err(LiquidError::runtime("comparison of String with Time failed"))
+                }
+                _ => Ok(None),
+            },
+            Value::Date(dt) | Value::DateZoned(dt, _) => match other {
+                Value::Date(o) | Value::DateZoned(o, _) => Ok(Some(dt.cmp(o))),
+                Value::Str(_) => {
+                    Err(LiquidError::runtime("comparison of Time with String failed"))
+                }
+                Value::Number(_) => Err(LiquidError::runtime(format!(
+                    "comparison of Time with {} failed",
+                    other.to_string_value()
+                ))),
+                Value::BigNumber(_) => {
+                    Err(LiquidError::runtime("comparison of Time with Integer failed"))
+                }
+                _ => Ok(None),
+            },
             _ => Ok(None),
         }
     }
 
-    /// `ContainsAsync`: string substring (ordinal), array element equality.
-    /// Dictionary iteration uses the raw-object equality overload, which is
-    /// only ever true for dates.
+    /// Fluid v3 `ContainsAsync`:
+    /// - `String`: substring check
+    /// - `Array`: element equality
+    /// - `Range`: numeric containment `start <= value <= end`
+    /// - `Dict`: checks **string** keys (`Hash#include?`)
     pub fn contains(&self, other: &Value) -> bool {
         match self {
             Value::Str(s) => s.text.contains(&other.to_string_value()),
             Value::Array(items) => items.iter().any(|item| item.equals(other)),
-            Value::Dict(d) => d.iter().any(|(_, v)| v.equals_raw_object(other)),
+            Value::Range(r) => match other {
+                Value::Number(n) => {
+                    n.0 >= Decimal::from(r.start) && n.0 <= Decimal::from(r.end)
+                }
+                Value::BigNumber(bn) => {
+                    if bn.is_nan() {
+                        false
+                    } else {
+                        let ge_start =
+                            bn.compare_with_decimal(Decimal::from(r.start)) != CmpOrdering::Less;
+                        let le_end =
+                            bn.compare_with_decimal(Decimal::from(r.end)) != CmpOrdering::Greater;
+                        ge_start && le_end
+                    }
+                }
+                _ => false,
+            },
+            Value::Dict(d) => {
+                matches!(other, Value::Str(_)) && d.contains_key(&other.to_string_value())
+            }
             _ => false,
         }
     }
@@ -486,7 +735,7 @@ impl Value {
     }
 
     /// `ToObjectValue`-ish: `None` for values whose object form is `null`
-    /// (nil, undefined, the loop helpers). Used by nil-equality rules.
+    /// (nil, undefined, the loop helpers).
     pub fn to_object(&self) -> Option<&Value> {
         match self {
             Value::Nil | Value::Undefined | Value::ForLoop(_) | Value::TableRowLoop(_) => None,
@@ -494,7 +743,8 @@ impl Value {
         }
     }
 
-    /// Dot access (`obj.member`). Mirrors `GetValueAsync` per value type.
+    /// Dot access (`obj.member`). Mirrors Fluid v3 `GetValueAsync` per value type.
+    /// Note: `Value::SelfRef` requires `TemplateContext` and is handled in `render.rs`.
     pub fn get_member(&self, name: &str) -> Value {
         match self {
             Value::Nil => {
@@ -505,17 +755,28 @@ impl Value {
                 }
             }
             Value::Undefined | Value::Blank | Value::Empty => Value::Nil,
-            Value::Str(s) => {
-                if name == "size" {
-                    Value::int(s.text.chars().count() as i64)
-                } else {
-                    Value::Nil
-                }
-            }
+            Value::Str(s) => match name {
+                "size" => Value::int(s.text.chars().count() as i64),
+                "first" => match s.text.chars().next() {
+                    Some(c) => Value::str(c.to_string()),
+                    None => Value::str(""),
+                },
+                "last" => match s.text.chars().next_back() {
+                    Some(c) => Value::str(c.to_string()),
+                    None => Value::str(""),
+                },
+                _ => Value::Nil,
+            },
             Value::Array(items) => match name {
                 "size" => Value::int(items.len() as i64),
                 "first" => items.first().cloned().unwrap_or(Value::Nil),
                 "last" => items.last().cloned().unwrap_or(Value::Nil),
+                _ => Value::Nil,
+            },
+            Value::Range(r) => match name {
+                "size" => Value::int(r.count() as i64),
+                "first" => Value::int(r.start),
+                "last" => Value::int(r.end),
                 _ => Value::Nil,
             },
             Value::Dict(d) => {
@@ -540,30 +801,65 @@ impl Value {
         }
     }
 
-    /// Index access (`obj[expr]`).
+    /// Template index access (`obj[expr]`, mirroring Fluid v3 `IndexerSegment` + `GetIndexAsync`).
+    ///
+    /// Differences from Fluid v2:
+    /// - `Array`: only scale-0 integer `NumberValue` fitting `i32` indexes an element (`"0"` or `1.0` -> `Nil`).
+    /// - `Dict`: only `String` keys index the dictionary (`h[1]` -> `Nil`).
+    /// - `Number`/`BigNumber`: returns `Nil` in template indexer expressions (`IndexerSegment` guard).
+    /// - `ForLoop`/`TableRowLoop`: indexes same properties as dot access (`forloop['index']`).
+    /// - `Range`: cannot be indexed (`Nil`).
+    /// - `SelfRef`: requires `TemplateContext`, handled in `render.rs`.
     pub fn get_index(&self, index: &Value) -> Result<Value> {
         match self {
             Value::Array(items) => {
-                let i = index.to_number().to_i64();
+                let Value::Number(n) = index else {
+                    return Ok(Value::Nil);
+                };
+                if !n.is_integer() {
+                    return Ok(Value::Nil);
+                }
+                let Some(i) = n.0.trunc().to_i32() else {
+                    return Ok(Value::Nil);
+                };
                 let len = items.len() as i64;
-                let idx = if i < 0 { len + i } else { i };
+                let idx = if (i as i64) < 0 { len + i as i64 } else { i as i64 };
                 if idx < 0 || idx >= len {
                     Ok(Value::Nil)
                 } else {
                     Ok(items[idx as usize].clone())
                 }
             }
-            Value::Str(_) => Ok(Value::Nil),
+            Value::Dict(d) => {
+                if !matches!(index, Value::Str(_)) {
+                    return Ok(Value::Nil);
+                }
+                Ok(d.get(&index.to_string_value()).cloned().unwrap_or(Value::Nil))
+            }
+            Value::ForLoop(f) => Ok(f.get_member(&index.to_string_value())),
+            Value::TableRowLoop(t) => Ok(t.get_member(&index.to_string_value())),
+            Value::Binary(left, _) => left.get_index(index),
+            _ => Ok(Value::Nil),
+        }
+    }
+
+    /// Integer bit access used by array filter property lookup (`ArrayFilters.GetPropertyAsync`).
+    pub fn get_integer_bit(&self, bit_index: &Value) -> Result<Value> {
+        match self {
             Value::Number(n) => {
                 if !n.is_integer() {
                     return Ok(Value::Nil);
                 }
-                // The index must be an integer number, else this throws.
-                let idx = index.to_number();
-                if !matches!(index, Value::Number(_)) || !idx.is_integer() {
+                let Value::Number(idx) = bit_index else {
                     return Err(LiquidError::runtime(format!(
                         "cannot select the property '{}'",
-                        index.to_string_value()
+                        bit_index.to_string_value()
+                    )));
+                };
+                if !idx.is_integer() {
+                    return Err(LiquidError::runtime(format!(
+                        "cannot select the property '{}'",
+                        bit_index.to_string_value()
                     )));
                 }
                 let bit = idx.to_decimal();
@@ -579,30 +875,9 @@ impl Value {
                 }
                 Ok(Value::Number(Number::from_i64((value >> bit) & 1)))
             }
-            Value::Dict(d) => Ok(d.get(&index.to_string_value()).cloned().unwrap_or(Value::Nil)),
             _ => Ok(Value::Nil),
         }
     }
-}
-
-/// `DateTimeOffset.Ticks`: 100ns intervals since 0001-01-01, using the local
-/// (offset) clock of the value.
-fn date_ticks(dt: &DateValue) -> Decimal {
-    let naive = dt.naive_local();
-    let days = naive
-        .date()
-        .signed_duration_since(chrono::NaiveDate::from_ymd_opt(1, 1, 1).unwrap())
-        .num_days();
-    let time = naive.time();
-    let secs = time.hour() as i64 * 3600 + time.minute() as i64 * 60 + time.second() as i64;
-    let frac = time.nanosecond() as i64 / 100;
-    let ticks = days * 86_400 * 10_000_000 + secs * 10_000_000 + frac;
-    Decimal::from(ticks)
-}
-
-/// `DateTimeOffset.ToString("u")` => "yyyy-MM-dd HH:mm:ssZ" in UTC.
-fn date_to_string(dt: &DateValue) -> String {
-    dt.with_timezone(&Utc).format("%Y-%m-%d %H:%M:%SZ").to_string()
 }
 
 /// Helper to build a date from UTC seconds since the Unix epoch.
@@ -644,7 +919,6 @@ pub fn parse_iso_8601(input: &str) -> Option<DateValue> {
     let (time_part, offset) = match rest.find(['Z', 'z', '+']) {
         Some(pos) => (&rest[..pos], Some(&rest[pos..])),
         None => match rest.rfind('-') {
-            // A '-' after the time part is an offset sign, not part of the time.
             Some(pos) if pos > 0 => (&rest[..pos], Some(&rest[pos..])),
             _ => (rest, None),
         },
@@ -725,8 +999,6 @@ fn non_object_token(token: &str) -> String {
     format!("JsonTokenType was of type {token}, only objects are supported")
 }
 
-/// serde errors carry a trailing " at line L column C" that the reference
-/// messages do not have.
 fn clean_json_error(error: serde_json::Error) -> String {
     let message = error.to_string();
     match message.find(" at line ") {
@@ -735,7 +1007,6 @@ fn clean_json_error(error: serde_json::Error) -> String {
     }
 }
 
-/// A JSON object that rejects duplicate keys, like `Dictionary.Add`.
 struct UniqueObject(Vec<(String, serde_json::Value)>);
 
 impl<'de> serde::Deserialize<'de> for UniqueObject {
@@ -792,9 +1063,14 @@ fn from_json_impl(value: &serde_json::Value, coerce_dates: bool) -> Value {
             if let Some(i) = n.as_i64() {
                 return Value::int(i);
             }
-            // Parse the textual form to keep the decimal scale (`1.0` renders
-            // as `1.0`, not `1`).
-            Number::parse_any(&n.to_string()).map(Value::Number).unwrap_or(Value::Nil)
+            let text = n.to_string();
+            if let Some(num) = Number::parse_any(&text) {
+                return Value::Number(num);
+            }
+            if let Some(f) = n.as_f64() {
+                return Value::BigNumber(BigNumber::Float(f));
+            }
+            Value::Nil
         }
         serde_json::Value::String(s) => {
             if coerce_dates {

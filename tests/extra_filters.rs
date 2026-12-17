@@ -3,11 +3,11 @@
 //! The expected values were captured from the reference implementation
 //! (.NET / Fluid) and are intentionally literal.
 
-use liquid_rust::{Template, TemplateContext, TemplateOptions, Value};
+use fluid_rs::{Template, TemplateContext, TemplateOptions, Value};
 
 fn options() -> TemplateOptions {
     let mut options = TemplateOptions::default();
-    liquid_rust::extra_filters::register_filters(&mut options);
+    fluid_rs::extra_filters::register_filters(&mut options);
     options
 }
 
@@ -16,7 +16,7 @@ fn render(template: &str, json: &str) -> String {
     let options = options();
     let parsed = Template::parse(template).expect("template parses");
     let mut context = TemplateContext::new(&options);
-    let value = liquid_rust::from_json(&serde_json::from_str(json).expect("valid json"));
+    let value = fluid_rs::from_json(&serde_json::from_str(json).expect("valid json"));
     if let Value::Dict(dict) = &value {
         for (key, item) in dict.iter() {
             context.set(key, item.clone());
@@ -26,7 +26,7 @@ fn render(template: &str, json: &str) -> String {
     parsed.render(&mut context).expect("renders")
 }
 
-fn render_err(template: &str, json: &str) -> String {
+fn render_err(template: &str, _json: &str) -> String {
     let options = options();
     let parsed = Template::parse(template).expect("template parses");
     let mut context = TemplateContext::new(&options);
@@ -202,8 +202,9 @@ fn liquidcontains_uses_contains_semantics() {
     assert_eq!(render("{{ list | liquidcontains: 1 }}", r#"{"list": [1, 2]}"#), "true");
     // Type-sensitive equality for arrays.
     assert_eq!(render("{{ list | liquidcontains: \"1\" }}", r#"{"list": [1, 2]}"#), "false");
-    // Dictionaries never contain.
-    assert_eq!(render("{{ o | liquidcontains: \"a\" }}", r#"{"o": {"a": 1}}"#), "false");
+    // Dictionaries check string key presence in Fluid v3 (Ruby Hash#include?).
+    assert_eq!(render("{{ o | liquidcontains: \"a\" }}", r#"{"o": {"a": 1}}"#), "true");
+    assert_eq!(render("{{ o | liquidcontains: \"z\" }}", r#"{"o": {"a": 1}}"#), "false");
 }
 
 #[test]
