@@ -635,6 +635,11 @@ fn render_for(
 
         let end_index_exclusive = start_index as usize + count;
 
+        // Pre-compute invariant ForLoopData fields outside the loop.
+        // Arc<str> clones are cheap (refcount bump vs String allocation).
+        let loop_identifier: Arc<str> = Arc::from(name);
+        let loop_source: Arc<str> = Arc::from(collection_name.as_str());
+
         for iteration in 0..count {
             ctx.increment_steps()?;
 
@@ -659,8 +664,8 @@ fn render_for(
                 rindex0: count - iteration - 1,
                 first: iteration == 0,
                 last: iteration == count - 1,
-                identifier: name.to_string(),
-                source: collection_name.clone(),
+                identifier: Arc::clone(&loop_identifier),
+                source: Arc::clone(&loop_source),
                 parent: parent_loop.clone(),
                 is_render_loop: false,
             };
@@ -995,8 +1000,8 @@ fn render_render_tag(
                         rindex0: length - i - 1,
                         first: i == 0,
                         last: i == length - 1,
-                        identifier: String::new(),
-                        source: String::new(),
+                        identifier: Arc::from(""),
+                        source: Arc::from(""),
                         parent: None,
                         is_render_loop: true,
                     };

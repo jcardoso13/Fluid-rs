@@ -248,8 +248,10 @@ pub struct ForLoopData {
     pub rindex0: usize,
     pub first: bool,
     pub last: bool,
-    pub identifier: String,
-    pub source: String,
+    /// Loop identifier. Uses `Arc<str>` for cheap cloning across iterations.
+    pub identifier: Arc<str>,
+    /// Source collection name. Uses `Arc<str>` for cheap cloning across iterations.
+    pub source: Arc<str>,
     pub parent: Option<Arc<ForLoopData>>,
     /// `render`-created loops are not visible as `parentloop`.
     pub is_render_loop: bool,
