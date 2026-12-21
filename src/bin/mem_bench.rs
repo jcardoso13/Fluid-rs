@@ -76,7 +76,7 @@ fn build_products_json() -> serde_json::Value {
         .map(|i| {
             serde_json::json!({
                 "name": format!("Name{}", i),
-                "price": i as f64,
+                "price": i as i64,
                 "description": LOREM,
             })
         })
@@ -128,9 +128,9 @@ fn main() {
 
     // Measure: Render only (pre-parsed template)
     let template = fluid_rs::Template::parse(PRODUCT_TEMPLATE).unwrap();
+    let options = fluid_rs::TemplateOptions::default();
     reset_counters();
     for _ in 0..1000 {
-        let options = fluid_rs::TemplateOptions::default();
         let mut ctx = fluid_rs::TemplateContext::new(&options);
         if let fluid_rs::Value::Dict(d) = &fluid_value {
             for (k, v) in d.iter() {
@@ -148,7 +148,6 @@ fn main() {
     reset_counters();
     for _ in 0..1000 {
         let template = fluid_rs::Template::parse(PRODUCT_TEMPLATE).unwrap();
-        let options = fluid_rs::TemplateOptions::default();
         let mut ctx = fluid_rs::TemplateContext::new(&options);
         if let fluid_rs::Value::Dict(d) = &fluid_value {
             for (k, v) in d.iter() {

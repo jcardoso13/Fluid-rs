@@ -75,7 +75,7 @@ pub struct TemplateOptions {
     pub max_steps: usize,
     /// Maximum output size in characters. Default 0 (unlimited).
     pub max_output_size: usize,
-    /// Pre-allocated output buffer size in bytes. Default 131072 (128KB).
+    /// Pre-allocated output buffer size in bytes. Default 16384 (16KB).
     /// Maps to Fluid C# `TemplateOptions.WithOutputBufferSize()`.
     pub output_buffer_size: usize,
     /// Maximum materialized collection size. Default 0 (unlimited).
@@ -121,7 +121,7 @@ impl Default for TemplateOptions {
             max_parser_recursion_depth: 200,
             max_steps: 0,
             max_output_size: 0,
-            output_buffer_size: 131072,
+            output_buffer_size: 16384,
             max_collection_size: 0,
             trimming: TrimmingFlags::default(),
             greedy: true,

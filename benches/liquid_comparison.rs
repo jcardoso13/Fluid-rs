@@ -21,6 +21,8 @@ const LOREM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, se
 
 // ---------------------------------------------------------------------------
 // Test data: 100 products matching Fluid (.NET) BaseBenchmarks
+// Price is i64 (scale=0) to match C#'s `(decimal)(float)i` which produces
+// scale-0 integers, not `i as f64` which serializes as scale-1 decimals.
 // ---------------------------------------------------------------------------
 
 fn build_products_json() -> serde_json::Value {
@@ -28,7 +30,7 @@ fn build_products_json() -> serde_json::Value {
         .map(|i| {
             serde_json::json!({
                 "name": format!("Name{}", i),
-                "price": i as f64,
+                "price": i as i64,
                 "description": LOREM,
             })
         })
@@ -93,14 +95,14 @@ fn bench_fluid_rs_render(c: &mut Criterion) {
 
     let data = build_products_json();
 
-    // Fluid-rs: pre-parse template, then render
+    // Fluid-rs: pre-parse template, pre-build options and data (hoisted outside b.iter)
     let fluid_template = fluid_rs::Template::parse(PRODUCT_TEMPLATE).unwrap();
     let fluid_value = fluid_rs::from_json(&data);
+    let fluid_options = fluid_rs::TemplateOptions::default();
 
     group.bench_function(BenchmarkId::new("fluid-rs", "product_100"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
             if let fluid_rs::Value::Dict(d) = &fluid_value {
                 for (k, v) in d.iter() {
                     ctx.set(k, v.clone());
@@ -119,7 +121,7 @@ fn bench_fluid_rs_render(c: &mut Criterion) {
         "products": (0..PRODUCT_COUNT).map(|i| {
             liquid::object!({
                 "name": format!("Name{}", i),
-                "price": i as f64,
+                "price": i as i64,
                 "description": LOREM,
             })
         }).collect::<Vec<_>>()
@@ -141,12 +143,12 @@ fn bench_fluid_rs_parse_and_render(c: &mut Criterion) {
 
     let data = build_products_json();
     let fluid_value = fluid_rs::from_json(&data);
+    let fluid_options = fluid_rs::TemplateOptions::default();
 
     group.bench_function(BenchmarkId::new("fluid-rs", "product_100"), |b| {
         b.iter(|| {
             let template = fluid_rs::Template::parse(black_box(PRODUCT_TEMPLATE)).unwrap();
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
             if let fluid_rs::Value::Dict(d) = &fluid_value {
                 for (k, v) in d.iter() {
                     ctx.set(k, v.clone());
@@ -163,7 +165,7 @@ fn bench_fluid_rs_parse_and_render(c: &mut Criterion) {
         "products": (0..PRODUCT_COUNT).map(|i| {
             liquid::object!({
                 "name": format!("Name{}", i),
-                "price": i as f64,
+                "price": i as i64,
                 "description": LOREM,
             })
         }).collect::<Vec<_>>()
@@ -181,6 +183,7 @@ fn bench_fluid_rs_parse_and_render(c: &mut Criterion) {
 
 // ---------------------------------------------------------------------------
 // Additional render scenarios (inspired by Fluid RenderScenarioBenchmarks)
+// All scenario data and options are hoisted outside b.iter().
 // ---------------------------------------------------------------------------
 
 fn bench_simple_loop(c: &mut Criterion) {
@@ -191,13 +194,14 @@ fn bench_simple_loop(c: &mut Criterion) {
     let template_src = "{% for item in items %}{{ item }}{% endfor %}";
     let items: Vec<i64> = (0..100).collect();
 
-    // Fluid-rs
+    // Fluid-rs: hoist template, options, and data
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
+    let fluid_items = fluid_rs::from_json(&serde_json::json!(items));
     group.bench_function(BenchmarkId::new("fluid-rs", "100_items"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
-            ctx.set("items", fluid_rs::from_json(&serde_json::json!(items)));
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
+            ctx.set("items", fluid_items.clone());
             let _ = fluid_template.render(black_box(&mut ctx));
         });
     });
@@ -226,14 +230,16 @@ fn bench_nested_loop(c: &mut Criterion) {
     let outer: Vec<i64> = (0..10).collect();
     let inner: Vec<i64> = (0..10).collect();
 
-    // Fluid-rs
+    // Fluid-rs: hoist everything
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
+    let fluid_outer = fluid_rs::from_json(&serde_json::json!(outer));
+    let fluid_inner = fluid_rs::from_json(&serde_json::json!(inner));
     group.bench_function(BenchmarkId::new("fluid-rs", "10x10"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
-            ctx.set("outer", fluid_rs::from_json(&serde_json::json!(outer)));
-            ctx.set("inner", fluid_rs::from_json(&serde_json::json!(inner)));
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
+            ctx.set("outer", fluid_outer.clone());
+            ctx.set("inner", fluid_inner.clone());
             let _ = fluid_template.render(black_box(&mut ctx));
         });
     });
@@ -264,13 +270,14 @@ fn bench_filter_heavy(c: &mut Criterion) {
         .map(|i| format!("Item number {} with some description text", i))
         .collect();
 
-    // Fluid-rs
+    // Fluid-rs: hoist everything
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
+    let fluid_items = fluid_rs::from_json(&serde_json::json!(items));
     group.bench_function(BenchmarkId::new("fluid-rs", "50_items_4_filters"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
-            ctx.set("items", fluid_rs::from_json(&serde_json::json!(items)));
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
+            ctx.set("items", fluid_items.clone());
             let _ = fluid_template.render(black_box(&mut ctx));
         });
     });
@@ -298,13 +305,14 @@ fn bench_assign_heavy(c: &mut Criterion) {
     let template_src = "{% assign a = 1 %}{% assign b = 2 %}{% assign c = 3 %}{% assign d = 4 %}{% assign e = 5 %}{% for i in items %}{{ a }}{{ b }}{{ c }}{{ d }}{{ e }}{{ i }}{% endfor %}";
     let items: Vec<i64> = (0..100).collect();
 
-    // Fluid-rs
+    // Fluid-rs: hoist everything
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
+    let fluid_items = fluid_rs::from_json(&serde_json::json!(items));
     group.bench_function(BenchmarkId::new("fluid-rs", "100_items_5_assigns"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
-            ctx.set("items", fluid_rs::from_json(&serde_json::json!(items)));
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
+            ctx.set("items", fluid_items.clone());
             let _ = fluid_template.render(black_box(&mut ctx));
         });
     });
@@ -332,13 +340,14 @@ fn bench_conditional(c: &mut Criterion) {
     let template_src = "{% for item in items %}{% if item > 50 %}{{ item }} is big{% else %}{{ item }} is small{% endif %};{% endfor %}";
     let items: Vec<i64> = (0..100).collect();
 
-    // Fluid-rs
+    // Fluid-rs: hoist everything
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
+    let fluid_items = fluid_rs::from_json(&serde_json::json!(items));
     group.bench_function(BenchmarkId::new("fluid-rs", "100_items_if_else"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
-            ctx.set("items", fluid_rs::from_json(&serde_json::json!(items)));
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
+            ctx.set("items", fluid_items.clone());
             let _ = fluid_template.render(black_box(&mut ctx));
         });
     });
@@ -364,13 +373,13 @@ fn bench_string_interpolation(c: &mut Criterion) {
     group.measurement_time(Duration::from_secs(2));
 
     let template_src = "Hello {{ name }}! You are {{ age }} years old and live in {{ city }}. Your email is {{ email }}.";
-    
-    // Fluid-rs
+
+    // Fluid-rs: hoist everything
     let fluid_template = fluid_rs::Template::parse(template_src).unwrap();
+    let fluid_options = fluid_rs::TemplateOptions::default();
     group.bench_function(BenchmarkId::new("fluid-rs", "4_vars"), |b| {
         b.iter(|| {
-            let options = fluid_rs::TemplateOptions::default();
-            let mut ctx = fluid_rs::TemplateContext::new(&options);
+            let mut ctx = fluid_rs::TemplateContext::new(black_box(&fluid_options));
             ctx.set("name", fluid_rs::Value::str("Alice"));
             ctx.set("age", fluid_rs::Value::int(30));
             ctx.set("city", fluid_rs::Value::str("Lisbon"));
@@ -403,7 +412,7 @@ criterion_group!(
         .sample_size(50)
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(3));
-    targets = 
+    targets =
         bench_fluid_rs_parse,
         bench_fluid_rs_parse_big,
         bench_fluid_rs_render,
