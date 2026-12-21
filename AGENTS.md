@@ -22,8 +22,24 @@ cargo build --release    # Release build
 cargo test               # Full test suite (unit + doctest + parity + extra filters)
 cargo test --test parity # Golden-file parity tests only (126 cases)
 cargo test --test fluid_v3 # Fluid v3 specific behavior tests
+cargo bench              # Run criterion.rs benchmarks vs liquid crate
 cargo doc --open         # Generate and open API docs
 ```
+
+### Benchmarks
+
+```sh
+cargo bench              # Run all benchmarks (parse, render, loops, filters, etc.)
+cargo bench -- parse     # Run only parsing benchmarks
+cargo bench -- render    # Run only rendering benchmarks
+```
+
+Benchmark source: `benches/liquid_comparison.rs`
+Templates: `benches/templates/` (copied from Fluid .NET `Fluid.Benchmarks/`)
+Results: `benches/results/`
+
+Benchmarks compare Fluid-rs against the `liquid` crate (0.26.11) using the same
+templates and data model as the Fluid (.NET) BenchmarkDotNet suite.
 
 ### Regenerating Parity Goldens
 

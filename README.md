@@ -495,6 +495,47 @@ options.parser_options.max_parser_recursion_depth = 200;
 
 ---
 
+## 📊 Benchmarks
+
+Fluid-rs includes a [criterion.rs](https://github.com/bheisler/criterion.rs) benchmark suite that mirrors the [Fluid (.NET) BenchmarkDotNet benchmarks](https://github.com/sebastienros/fluid/tree/main/Fluid.Benchmarks), using the same templates and data model.
+
+```shell
+cargo bench    # run all benchmarks
+```
+
+### Results vs `liquid` crate (0.26.11)
+
+| Benchmark | Fluid-rs | liquid | Winner |
+|---|---:|---:|---|
+| **Parse** (product.liquid) | **1.78 µs** | 25.53 µs | **Fluid-rs 14.4× faster** |
+| **ParseBig** (blogpost.liquid) | **9.56 µs** | 198.30 µs | **Fluid-rs 20.7× faster** |
+| Render (100 products) | 157.95 µs | 135.50 µs | liquid 1.17× faster |
+| ParseAndRender | 159.94 µs | 161.00 µs | ~tie |
+| Simple Loop (100 items) | 43.34 µs | 24.06 µs | liquid 1.80× faster |
+| Nested Loop (10×10) | 68.46 µs | 48.08 µs | liquid 1.42× faster |
+| Filter Heavy (4 filters) | 69.12 µs | 46.04 µs | liquid 1.50× faster |
+| Conditional (if/else) | 72.49 µs | 42.62 µs | liquid 1.70× faster |
+| String Interpolation | 15.52 µs | 0.71 µs | liquid 21.9× faster |
+
+### vs Fluid (.NET) — published results
+
+| Method | Fluid (.NET) | Fluid-rs |
+|---|---:|---:|
+| Parse | 1.411 µs | 1.78 µs |
+| ParseBig | 5.933 µs | 9.56 µs |
+| Render | 13.454 µs | 157.95 µs |
+
+*Different hardware/runtimes — approximate comparison only.*
+
+### Why the tradeoff?
+
+- **Parsing**: Fluid-rs uses a hand-written recursive descent parser (14–20× faster than `liquid`'s pest-based parser)
+- **Rendering**: Fluid-rs prioritizes **behavioral parity** — `Arc`-based values, full scope chain model, exact Fluid quirks. The `liquid` crate trades parity for speed with a simpler value model.
+
+📊 **[Full benchmark documentation →](docs/benchmarks.html)** · [Source →](benches/liquid_comparison.rs) · [Raw results →](benches/results/)
+
+---
+
 ## 🌐 Ecosystem
 
 Fluid-rs is the engine powering a family of Liquid tools:
@@ -527,6 +568,7 @@ flowchart LR
 | 📚 Language reference | [docs/language-reference.html](docs/language-reference.html) |
 | 🔌 API reference | [docs/api-reference.html](docs/api-reference.html) |
 | 🏗️ Architecture deep-dive | [docs/architecture.html](docs/architecture.html) |
+| 📊 Benchmarks | [docs/benchmarks.html](docs/benchmarks.html) |
 | 🎯 Parity & fidelity details | [docs/parity.html](docs/parity.html) |
 | 📦 Examples cookbook | [docs/examples.html](docs/examples.html) |
 | 📋 crates.io | [crates.io/crates/fluid-rs](https://crates.io/crates/fluid-rs) |

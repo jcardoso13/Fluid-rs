@@ -24,6 +24,7 @@
       <a href="getting-started.html">Getting Started</a>
       <a href="language-reference.html">Language</a>
       <a href="api-reference.html">API</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
       <a href="https://crates.io/crates/fluid-rs">crates.io</a>
     </nav>
@@ -54,6 +55,7 @@
         <ul class="sidebar-nav">
           <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
           <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+          <li><a href="benchmarks.html"><span class="nav-icon">📊</span> Benchmarks</a></li>
         </ul>
       </div>
       <div class="sidebar-section">
@@ -172,6 +174,12 @@ assert_eq!(template.render(&mut context).unwrap(), "Hello World!");</code></pre>
             <a href="architecture.html">Read more →</a>
           </div>
           <div class="card">
+            <div class="card-icon">📊</div>
+            <h3>Benchmarks</h3>
+            <p>Performance comparison vs the liquid crate and Fluid (.NET). 14–20× faster parsing.</p>
+            <a href="benchmarks.html">Read more →</a>
+          </div>
+          <div class="card">
             <div class="card-icon">🎯</div>
             <h3>Parity & Fidelity</h3>
             <p>Detailed behavioral parity notes — truthiness, equality, numbers, whitespace.</p>
@@ -217,7 +225,8 @@ assert_eq!(template.render(&mut context).unwrap(), "Hello World!");</code></pre>
         </nav>
 
         <footer class="docs-footer">
-          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a> · Built with 💙 in Rust</p>
+          <p>Fluid-rs · MIT License · <a href="benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a> · Built with 💙 in Rust</p>
         </footer>
       </div>
     </main>
