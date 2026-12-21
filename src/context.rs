@@ -217,10 +217,14 @@ impl Frame {
                 }
             }
         }
-        // Fall back to HashMap — only allocate lowercase if HashMap has entries
+        // Fall back to HashMap — avoid allocation for already-lowercase names
         if !self.values.is_empty() {
-            let key = name.to_lowercase();
-            self.values.get(&key)
+            if name.bytes().all(|b| !b.is_ascii_uppercase()) {
+                self.values.get(name)
+            } else {
+                let key = name.to_lowercase();
+                self.values.get(&key)
+            }
         } else {
             None
         }
@@ -237,12 +241,20 @@ impl Frame {
                 }
             }
         }
-        // Check HashMap overflow
+        // Check HashMap overflow — avoid allocation for already-lowercase names
+        let is_lower = name.bytes().all(|b| !b.is_ascii_uppercase());
         if !self.values.is_empty() {
-            let key = name.to_lowercase();
-            if self.values.contains_key(&key) {
-                self.values.insert(key, value);
-                return;
+            if is_lower {
+                if self.values.contains_key(name) {
+                    self.values.insert(name.to_string(), value);
+                    return;
+                }
+            } else {
+                let key = name.to_lowercase();
+                if self.values.contains_key(&key) {
+                    self.values.insert(key, value);
+                    return;
+                }
             }
         }
         // Add to inline slots if available
@@ -252,7 +264,11 @@ impl Frame {
             self.inline_count += 1;
         } else {
             // Slots full — spill to HashMap
-            self.values.insert(name.to_lowercase(), value);
+            if is_lower {
+                self.values.insert(name.to_string(), value);
+            } else {
+                self.values.insert(name.to_lowercase(), value);
+            }
         }
     }
 
@@ -265,8 +281,12 @@ impl Frame {
             }
         }
         if !self.values.is_empty() {
-            let key = name.to_lowercase();
-            self.values.contains_key(&key)
+            if name.bytes().all(|b| !b.is_ascii_uppercase()) {
+                self.values.contains_key(name)
+            } else {
+                let key = name.to_lowercase();
+                self.values.contains_key(&key)
+            }
         } else {
             false
         }
