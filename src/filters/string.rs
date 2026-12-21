@@ -2,7 +2,7 @@
 //! Ruby `capitalize`/`split`/`replace` backslash escapes, `LiquidWhiteSpace`,
 //! code-point `slice`/`truncate`/`truncatewords`, and output/collection size limits.
 
-use super::{arity, create_string_value, FilterRegistry};
+use super::{arity, create_string_value, FilterArgs, FilterRegistry};
 use crate::context::TemplateContext;
 use crate::error::{LiquidError, Result};
 use crate::unicode::{
@@ -42,6 +42,93 @@ fn to_length_argument(filter: &str, arg: &Value) -> Result<i32> {
     } else {
         Ok(to_int32_saturated(arg.to_number().to_decimal().trunc()))
     }
+}
+
+/// Fast truncate for borrowed string input. Scans at most `length + 1` chars
+/// instead of the full string, uses byte slicing for ASCII, and pre-sizes
+/// the output allocation.
+fn truncate_str(
+    input: &Value,
+    s: &str,
+    length: i32,
+    ellipsis: &str,
+    ctx: &TemplateContext,
+) -> Result<Value> {
+    let ellipsis_chars = ellipsis.chars().count() as i64;
+    let keep = if (length as i64) > ellipsis_chars {
+        (length as i64 - ellipsis_chars) as usize
+    } else {
+        0
+    };
+
+    // Scan at most `keep + 1` chars to find the byte cutoff.
+    // For ASCII, byte index == char index, so we can slice directly.
+    let byte_end = if s.is_ascii() {
+        keep.min(s.len())
+    } else {
+        // Non-ASCII: find byte index of the `keep`-th char.
+        let mut byte_idx = 0;
+        let mut char_count = 0;
+        for c in s.chars() {
+            if char_count >= keep {
+                break;
+            }
+            byte_idx += c.len_utf8();
+            char_count += 1;
+        }
+        byte_idx
+    };
+
+    // Check if the string is actually short enough (fewer chars than keep).
+    // For ASCII we already know from the byte length check above.
+    // For non-ASCII, verify we didn't hit end of string.
+    if !s.is_ascii() && byte_end >= s.len() {
+        // The string has fewer than `keep` chars — return unchanged.
+        return Ok(unchanged_string(input));
+    }
+
+    let mut out = String::with_capacity(byte_end + ellipsis.len());
+    out.push_str(&s[..byte_end]);
+    ctx.ensure_output_size(out.len().saturating_add(ellipsis.len()))?;
+    out.push_str(ellipsis);
+    Ok(create_string_value(input, out))
+}
+
+/// Slow path for truncate when input is not a `Value::Str` or has a custom
+/// ellipsis argument. Falls back to the original allocating behavior.
+fn truncate_owned(
+    input: &Value,
+    s: &str,
+    length: i32,
+    args: &FilterArgs,
+    ctx: &TemplateContext,
+) -> Result<Value> {
+    let char_count = s.chars().count();
+    if length >= 0 && char_count <= length as usize {
+        return Ok(unchanged_string(input));
+    }
+
+    let ellipsis = if args.count() < 2 {
+        "...".to_string()
+    } else {
+        let second = args.at(1);
+        if second.is_nil() {
+            String::new()
+        } else {
+            second.to_string_value()
+        }
+    };
+    let ellipsis_chars = ellipsis.chars().count() as i64;
+    let keep = if (length as i64) > ellipsis_chars {
+        (length as i64 - ellipsis_chars) as usize
+    } else {
+        0
+    };
+
+    let mut out: String = s.chars().take(keep).collect();
+    ctx.ensure_output_size(out.len().saturating_add(ellipsis.len()))?;
+    out.push_str(&ellipsis);
+    Ok(create_string_value(input, out))
 }
 
 /// Appends a Ruby `sub`/`gsub` replacement string (`\\`, `\0`, `\&`, `` \` ``, `\'`, `\1`..`\9`).
@@ -456,7 +543,6 @@ pub fn register(registry: &mut FilterRegistry) {
         if input.is_nil() {
             return Ok(Value::Nil);
         }
-        let s = text(input);
         let length = if args.is_empty() {
             50i32
         } else {
@@ -469,32 +555,35 @@ pub fn register(registry: &mut FilterRegistry) {
             to_length_argument("truncate", &first)?
         };
 
-        let char_count = s.chars().count();
-        if length >= 0 && char_count <= length as usize {
+        // Borrow the input string — avoid cloning via to_string_value().
+        let s: &str = match input {
+            Value::Str(sv) => &sv.text,
+            _ => {
+                // Non-string input: fall back to owned string path.
+                let owned = input.to_string_value();
+                return truncate_owned(input, &owned, length, args, ctx);
+            }
+        };
+
+        // Fast path: byte length <= length means char count <= length too
+        // (UTF-8 byte length >= char count). No scan needed.
+        if length >= 0 && s.len() <= length as usize {
             return Ok(unchanged_string(input));
         }
 
-        let ellipsis = if args.count() < 2 {
-            "...".to_string()
+        let ellipsis: &str = if args.count() < 2 {
+            "..."
         } else {
             let second = args.at(1);
             if second.is_nil() {
-                String::new()
+                ""
             } else {
-                second.to_string_value()
+                // Rare path — custom ellipsis argument. Fall back to owned.
+                return truncate_owned(input, s, length, args, ctx);
             }
         };
-        let ellipsis_chars = ellipsis.chars().count() as i64;
-        let keep = if (length as i64) > ellipsis_chars {
-            (length as i64 - ellipsis_chars) as usize
-        } else {
-            0
-        };
 
-        let mut out: String = s.chars().take(keep).collect();
-        ctx.ensure_output_size(out.len().saturating_add(ellipsis.len()))?;
-        out.push_str(&ellipsis);
-        Ok(create_string_value(input, out))
+        truncate_str(input, s, length, ellipsis, ctx)
     });
 
     registry.register("truncatewords", |input, args, ctx| {
