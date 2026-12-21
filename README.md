@@ -369,6 +369,30 @@ fluid_rs::extra_filters::register_filters(&mut options);
 | `log` | `remove_property` | `add_property` / `set_property` |
 | `coalesce` | `format_date_time` | |
 
+### CloudLiquid Extra Tags (`capture_json` / `capture_xml`)
+
+Two block tags ported from CloudLiquid's `Fluid/Filters/Tags`. Opt-in via:
+
+```rust
+let mut options = TemplateOptions::default();
+fluid_rs::extra_tags::register_tags(&mut options.parser_options);
+```
+
+**`{% capture_json identifier %} ... {% endcapture_json %}`** — renders the body, parses it as a JSON object, stores under `identifier`. ISO-8601 strings become date values.
+
+```liquid
+{% capture_json config %}{"name":"app","created":"2024-01-15T00:00:00Z"}{% endcapture_json %}
+{{ config.name }}     ← "app"
+{{ config.created }}  ← date value
+```
+
+**`{% capture_xml identifier %} ... {% endcapture_xml %}`** — renders the body, parses it as XML, stores under `identifier`. Root element name is the top-level key; repeated siblings collapse to arrays. Attributes, comments, and mixed text are dropped (reference quirk).
+
+```liquid
+{% capture_xml doc %}<order><item>Widget</item><item>Gadget</item></order>{% endcapture_xml %}
+{{ doc.order.item }}  ← ["Widget", "Gadget"]
+```
+
 ---
 
 ## 📚 Language Reference
@@ -391,6 +415,7 @@ fluid_rs::extra_filters::register_filters(&mut options);
 | `{% raw %}` | Unprocessed output |
 | `{% increment %}` / `{% decrement %}` | Counter variables |
 | `{% macro %}` / `{% from %}` | *Opt-in:* reusable macros |
+| `{% capture_json %}` / `{% capture_xml %}` | *Opt-in:* CloudLiquid data capture tags |
 
 ### Filters (68 built-in)
 

@@ -224,6 +224,15 @@ fluid_rs::extra_filters::register_filters(&mut options);
 // Now available: padleft, padright, secret, xml, json_no_brackets,
 // datatype, create_object, create_list, coalesce, format_date_time, ...</code></pre>
 
+        <h3>CloudLiquid Extra Tags</h3>
+        <pre><code class="language-rust">let mut options = TemplateOptions::default();
+fluid_rs::extra_tags::register_tags(&mut options.parser_options);
+
+// Adds two block tags:
+// {% capture_json var %}...{% endcapture_json %}  — parse body as JSON object
+// {% capture_xml var %}...{% endcapture_xml %}    — parse body as XML</code></pre>
+        <p>See the <a href="language-reference.html">Language Reference</a> for detailed behavior and examples.</p>
+
         <h2 id="next-steps">Next Steps</h2>
         <div class="card-grid">
           <div class="card">

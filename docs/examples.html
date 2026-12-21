@@ -260,6 +260,57 @@ Total: {{ total | times: 1.23 | money }}</code></pre>
         <pre><code class="language-liquid">{{ nil | coalesce: empty | coalesce: 'fallback' }}  ← "fallback"
 {{ user.nickname | coalesce: user.name | coalesce: 'Anonymous' }}</code></pre>
 
+        <h2>CloudLiquid Extra Tags</h2>
+        <p>Require <code>fluid_rs::extra_tags::register_tags(&mut options.parser_options)</code>.</p>
+
+        <h3>Capture JSON from a Template Block</h3>
+        <pre><code class="language-liquid">{% capture_json config %}
+{
+  "app_name": {{ app_name | json }},
+  "version": "1.0.0",
+  "debug": {{ debug_mode }},
+  "created": "2024-01-15T00:00:00Z"
+}
+{% endcapture_json %}
+
+{{ config.app_name }}  ← value from JSON
+{{ config.created }}   ← date value (ISO-8601 coerced)</code></pre>
+
+        <h3>Capture XML and Query It</h3>
+        <pre><code class="language-liquid">{% capture_xml order %}
+<order>
+  <customer>{{ customer.name | escape }}</customer>
+  {% for item in items %}
+  <item>
+    <name>{{ item.name | escape }}</name>
+    <price>{{ item.price }}</price>
+  </item>
+  {% endfor %}
+</order>
+{% endcapture_xml %}
+
+{{ order.order.customer }}       ← customer name
+{{ order.order.item }}           ← array of item objects
+{{ order.order.item[0].name }}   ← first item name</code></pre>
+
+        <h3>Build JSON Config from Liquid Logic</h3>
+        <pre><code class="language-liquid">{% capture_json settings %}
+{
+  "theme": "{{ user.theme | default: 'light' }}",
+  "notifications": {
+    "email": {{ user.email_enabled | default: true }},
+    "push": {{ user.push_enabled | default: false }}
+  },
+  {% if user.premium %}
+  "features": ["advanced_analytics", "priority_support"]
+  {% else %}
+  "features": ["basic"]
+  {% endif %}
+}
+{% endcapture_json %}
+
+{{ settings | json }}</code></pre>
+
         <h2>Error Handling Patterns</h2>
 
         <h3>Graceful Degradation</h3>

@@ -128,6 +128,9 @@ let options = TemplateOptions::default()
 
 // CloudLiquid DataFilters
 fluid_rs::extra_filters::register_filters(&mut options);
+
+// CloudLiquid Extra Tags (capture_json, capture_xml)
+fluid_rs::extra_tags::register_tags(&mut options.parser_options);
 ```
 
 ## Documentation

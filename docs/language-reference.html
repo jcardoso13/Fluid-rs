@@ -169,6 +169,52 @@
           </table>
         </div>
 
+        <h3>CloudLiquid Extra Tags</h3>
+        <div class="callout callout-warning">
+          <div class="callout-icon">⚠️</div>
+          <div class="callout-content">
+            <p>These tags are opt-in. Register them with <code>fluid_rs::extra_tags::register_tags(&mut options.parser_options)</code>.</p>
+          </div>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% capture_json %}</code></td><td>Render body, parse as JSON object, store under identifier. ISO-8601 strings become date values.</td><td><code>{% capture_json t %}{"a":1}{% endcapture_json %}{{ t.a }}</code></td></tr>
+              <tr><td><code>{% capture_xml %}</code></td><td>Render body, parse as XML, store under identifier. Root element name is the top-level key; repeated siblings collapse to arrays. Attributes, comments, and mixed text are dropped (reference quirk).</td><td><code>{% capture_xml doc %}<root><item>1</item></root>{% endcapture_xml %}{{ doc.root.item }}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>capture_json details</h4>
+        <ul>
+          <li>Body is rendered first, then parsed as a JSON <strong>object</strong> (no <code>content</code> wrapper)</li>
+          <li>ISO-8601 date strings are coerced to date values (matches the reference's <code>DictionaryStringObjectJsonConverter</code>)</li>
+          <li>On failure: raises <code>"Error parsing JSON: &lt;body&gt;&lt;message&gt;"</code></li>
+        </ul>
+        <pre><code class="language-liquid">{% capture_json config %}
+{"name": "app", "debug": true, "created": "2024-01-15T00:00:00Z"}
+{% endcapture_json %}
+{{ config.name }}     ← "app"
+{{ config.debug }}    ← true
+{{ config.created }}  ← date value</code></pre>
+
+        <h4>capture_xml details</h4>
+        <ul>
+          <li>Body is rendered first, then parsed as XML</li>
+          <li>Root element name becomes the top-level key</li>
+          <li>Repeated sibling elements collapse to arrays</li>
+          <li>Attributes, comments, and text between child elements are <strong>dropped</strong> (the reference rebuilds the tree from elements only)</li>
+        </ul>
+        <pre><code class="language-liquid">{% capture_xml doc %}
+<order id="123">
+  <item>Widget</item>
+  <item>Gadget</item>
+</order>
+{% endcapture_xml %}
+{{ doc.order.item }}  ← ["Widget", "Gadget"]
+{# The id="123" attribute is dropped, matching the reference #}</code></pre>
+
         <hr class="divider">
 
         <h2 id="filters">Filters</h2>
