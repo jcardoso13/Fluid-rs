@@ -1,0 +1,29 @@
+    Finished `release` profile [optimized] target(s) in 0.02s
+     Running `target/release/mem_bench`
+Parse x1000 (per-op):
+  Total allocated:  6052000 bytes (5910.16 KB)
+  Peak memory:      5810 bytes (5.67 KB)
+  Allocation count: 33000
+  Avg alloc size:   183.4 bytes
+  Per operation: 6053.02 bytes
+
+Render x1000 (per-op):
+  Total allocated:  135837000 bytes (132653.32 KB)
+  Peak memory:      33876 bytes (33.08 KB)
+  Allocation count: 1630000
+  Avg alloc size:   83.3 bytes
+  Per operation: 135837.00 bytes
+  Per operation allocations: 1630.0
+
+ParseAndRender x1000 (per-op):
+  Total allocated:  141889000 bytes (138563.48 KB)
+  Peak memory:      38750 bytes (37.84 KB)
+  Allocation count: 1663000
+  Avg alloc size:   85.3 bytes
+  Per operation: 141889.00 bytes
+
+Single Render (detailed):
+  Total allocated:  135837 bytes (132.65 KB)
+  Peak memory:      33876 bytes (33.08 KB)
+  Allocation count: 1630
+  Avg alloc size:   83.3 bytes

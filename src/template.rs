@@ -28,9 +28,10 @@ impl Template {
 
     /// Renders the template like `template.RenderAsync(context)` (no encoding).
     pub fn render(&self, ctx: &mut TemplateContext) -> Result<String> {
-        // Pre-allocate 4KB — matches typical template output size.
+        // Pre-allocate based on configured buffer size (default 16KB).
         // Fluid C# uses 40KB via WithOutputBufferSize(40 * 1024).
-        let mut output = Output::with_capacity(ctx.options.max_output_size, 4096);
+        let capacity = ctx.options.output_buffer_size;
+        let mut output = Output::with_capacity(ctx.options.max_output_size, capacity);
         self.render_to(&mut output, &IdentityEncoder, ctx)?;
         Ok(output.into_string())
     }
@@ -40,7 +41,8 @@ impl Template {
         ctx: &mut TemplateContext,
         encoder: &dyn Encoder,
     ) -> Result<String> {
-        let mut output = Output::with_capacity(ctx.options.max_output_size, 4096);
+        let capacity = ctx.options.output_buffer_size;
+        let mut output = Output::with_capacity(ctx.options.max_output_size, capacity);
         self.render_to(&mut output, encoder, ctx)?;
         Ok(output.into_string())
     }
@@ -62,9 +64,9 @@ impl TextSpan {
     /// Applies whitespace control, mirroring Fluid v3 `TextSpanStatement.PrepareBuffer`
     /// using `LiquidWhiteSpace.IsTrimmed`.
     ///
-    /// Optimized to work with byte indices instead of `Vec<char>` — all Liquid
-    /// whitespace characters are single-byte ASCII, so no intermediate allocation.
-    pub fn prepare(&self, options: &TemplateOptions) -> String {
+    /// Returns `Cow::Borrowed` when no trimming is needed (zero allocation).
+    /// Optimized to work with byte indices — all Liquid whitespace is single-byte ASCII.
+    pub fn prepare<'a>(&'a self, options: &TemplateOptions) -> std::borrow::Cow<'a, str> {
         let strip_left = self.strip_left
             || (self.prev_is_tag && options.trimming.tag_right)
             || (self.prev_is_output && options.trimming.output_right);
@@ -74,12 +76,12 @@ impl TextSpan {
 
         let text = &self.text;
         if text.is_empty() {
-            return String::new();
+            return std::borrow::Cow::Borrowed("");
         }
 
-        // Fast path: no stripping needed
+        // Fast path: no stripping needed — return borrowed reference, zero allocation
         if !strip_left && !strip_right {
-            return text.clone();
+            return std::borrow::Cow::Borrowed(text);
         }
 
         let bytes = text.as_bytes();
@@ -127,9 +129,9 @@ impl TextSpan {
         }
 
         if end <= start {
-            return String::new();
+            return std::borrow::Cow::Borrowed("");
         }
         // Safety: start and end are on ASCII char boundaries (all trimmed chars are ASCII)
-        text[start..end].to_string()
+        std::borrow::Cow::Borrowed(&text[start..end])
     }
 }

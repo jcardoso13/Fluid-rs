@@ -75,6 +75,9 @@ pub struct TemplateOptions {
     pub max_steps: usize,
     /// Maximum output size in characters. Default 0 (unlimited).
     pub max_output_size: usize,
+    /// Pre-allocated output buffer size in bytes. Default 16384 (16KB).
+    /// Maps to Fluid C# `TemplateOptions.WithOutputBufferSize()`.
+    pub output_buffer_size: usize,
     /// Maximum materialized collection size. Default 0 (unlimited).
     pub max_collection_size: usize,
     /// Whitespace trimming beyond the explicit `{%-`/`-%}` markers.
@@ -118,6 +121,7 @@ impl Default for TemplateOptions {
             max_parser_recursion_depth: 200,
             max_steps: 0,
             max_output_size: 0,
+            output_buffer_size: 16384,
             max_collection_size: 0,
             trimming: TrimmingFlags::default(),
             greedy: true,
@@ -398,6 +402,29 @@ impl<'a> TemplateContext<'a> {
     /// Walks the scope chain; returns `Undefined` when the name is unknown.
     pub fn get(&self, name: &str) -> Value {
         self.get_from_scope(self.current, name)
+    }
+
+    /// Whether increment/decrement counters have been used in this context.
+    /// When false, `get_identifier` can skip the shadow_with_counter check.
+    pub fn has_counters(&self) -> bool {
+        self.has_counters
+    }
+
+    /// Walks the scope chain by reference; returns `None` when the name is unknown.
+    /// Used by hot-path optimizations to avoid Value clones.
+    pub fn get_ref(&self, name: &str) -> Option<&Value> {
+        let mut idx = self.current;
+        loop {
+            let frame = &self.frames[idx];
+            if let Some(v) = frame.get(name) {
+                return Some(v);
+            }
+            if frame.parent == GLOBAL {
+                break;
+            }
+            idx = frame.parent;
+        }
+        self.global.get(name)
     }
 
     /// Assigns to the current assignment target (see `ScopeBehavior`).

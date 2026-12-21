@@ -1323,6 +1323,57 @@ fn create_range_value(start: i64, end: i64, ctx: &TemplateContext) -> Result<Val
 }
 
 fn eval_member(segments: &[MemberSegment], ctx: &mut TemplateContext) -> Result<Value> {
+    // Fast path: {{ identifier.member }} or {{ identifier.member.submember }} —
+    // avoid Arc clones by resolving by reference, then cloning only the final value.
+    // Only applies when: 2-3 identifier segments, no counters active,
+    // intermediate values are Dicts, and all members exist. Falls through otherwise.
+    if (segments.len() == 2 || segments.len() == 3) && !ctx.has_counters() {
+        if let MemberSegment::Identifier(first_name) = &segments[0] {
+            if let Some(first_ref) = ctx.get_ref(first_name) {
+                if let Value::Dict(d) = first_ref {
+                    if let MemberSegment::Identifier(member_name) = &segments[1] {
+                        if let Some(member_ref) = d.get(member_name) {
+                            if segments.len() == 2 {
+                                return Ok(member_ref.clone());
+                            }
+                            // 3-segment: try one more level
+                            if let Value::Dict(d2) = member_ref {
+                                if let MemberSegment::Identifier(sub_name) = &segments[2] {
+                                    if let Some(sub_ref) = d2.get(sub_name) {
+                                        return Ok(sub_ref.clone());
+                                    }
+                                }
+                            }
+                            // Also handle Array access like `.first` or `.last`
+                            if let Value::Array(arr) = member_ref {
+                                if let MemberSegment::Identifier(sub_name) = &segments[2] {
+                                    let sub = sub_name.as_str();
+                                    if sub.eq_ignore_ascii_case("first") {
+                                        return Ok(arr.first().cloned().unwrap_or(Value::Nil));
+                                    }
+                                    if sub.eq_ignore_ascii_case("last") {
+                                        return Ok(arr.last().cloned().unwrap_or(Value::Nil));
+                                    }
+                                    if sub.eq_ignore_ascii_case("size") {
+                                        return Ok(Value::int(arr.len() as i64));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Handle SelfRef fast path
+                if let Value::SelfRef(frame_id) = first_ref {
+                    if let MemberSegment::Identifier(member_name) = &segments[1] {
+                        if segments.len() == 2 {
+                            return Ok(ctx.get_self_member(*frame_id, member_name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let first = match &segments[0] {
         MemberSegment::Identifier(name) => ctx.get_identifier(name),
         MemberSegment::Indexer(expr) => {

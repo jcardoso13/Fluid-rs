@@ -75,6 +75,30 @@ impl Output {
         Ok(())
     }
 
+    /// Writes formatted output directly to the buffer without intermediate allocation.
+    /// Used for numbers and other values that can be formatted in-place.
+    pub fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> Result<()> {
+        use std::fmt::Write;
+        // Estimate size for limit check (conservative: 64 bytes should cover most numbers)
+        if self.max_output_size > 0 {
+            let estimated = 64;
+            if self.buf.len() + estimated > self.max_output_size {
+                // Fall back to allocating to get exact size for the error message
+                let s = args.to_string();
+                if self.buf.len() + s.len() > self.max_output_size {
+                    return Err(LiquidError::limit(format!(
+                        "The maximum template output size of {} characters has been reached.",
+                        self.max_output_size
+                    )));
+                }
+                self.buf.push_str(&s);
+                return Ok(());
+            }
+        }
+        let _ = self.buf.write_fmt(args);
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.buf.len()
     }

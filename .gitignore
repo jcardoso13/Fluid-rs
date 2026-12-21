@@ -2,6 +2,11 @@
 /target/
 **/target/
 
+# .NET benchmark build artifacts (keep source files)
+benches/dotnet/bin/
+benches/dotnet/obj/
+benches/dotnet/BenchmarkDotNet.Artifacts/
+
 # Secrets / local config
 .env
 .env.*

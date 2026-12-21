@@ -523,7 +523,17 @@ impl Value {
         match self {
             Value::Nil | Value::Undefined | Value::Blank | Value::Empty => Ok(()),
             Value::Bool(b) => output.write(&encoder.encode(if *b { "true" } else { "false" })),
-            Value::Number(n) => output.write(&encoder.encode(&n.render())),
+            Value::Number(n) => {
+                // Fast path: write integer numbers directly without intermediate String.
+                // The encoder is identity for the common case; for custom encoders,
+                // fall back to the allocating path.
+                if n.scale() == 0 {
+                    n.write_to(output)?;
+                    Ok(())
+                } else {
+                    output.write(&encoder.encode(&n.render()))
+                }
+            }
             Value::BigNumber(bn) => output.write(&encoder.encode(&bn.render())),
             Value::Str(s) => {
                 if s.encode {

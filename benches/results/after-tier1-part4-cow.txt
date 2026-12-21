@@ -1,0 +1,248 @@
+   Compiling fluid-rs v1.0.0 (/home/jpcardoso/Work/opencodelab/Fluid-rs)
+    Finished `bench` profile [optimized] target(s) in 6.97s
+     Running unittests src/lib.rs (target/release/build/fluid-rs/0784742609d38465/out/fluid_rs-0784742609d38465)
+
+running 15 tests
+test bigint::tests::bigint_arithmetic ... ignored
+test bigint::tests::byte_size_matches_ruby ... ignored
+test bigint::tests::ruby_float_formatting ... ignored
+test number::tests::divided_by_rules ... ignored
+test number::tests::equality_is_value_based ... ignored
+test number::tests::modulo_is_ruby_floor_modulo ... ignored
+test number::tests::renders_follow_fluid_v3_rules ... ignored
+test number::tests::round_is_away_from_zero ... ignored
+test number::tests::to_string_matches_fluid_v3 ... ignored
+test parser::tests::liquid_tag_rejected_when_disabled ... ignored
+test parser::tests::liquid_tag_supports_nested_blocks_and_comments ... ignored
+test parser::tests::liquid_tag_supports_single_line_and_case ... ignored
+test unicode::tests::ruby_int_parsing ... ignored
+test unicode::tests::squish_and_whitespace ... ignored
+test unicode::tests::unicode_casing ... ignored
+
+test result: ok. 0 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/mem_bench.rs (target/release/build/fluid-rs/d3f18dee6ddb8830/out/mem_bench-d3f18dee6ddb8830)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running benches/liquid_comparison.rs (target/release/build/fluid-rs/a368c261a9d92f6a/out/liquid_comparison-a368c261a9d92f6a)
+Gnuplot not found, using plotters backend
+Benchmarking parse/fluid-rs/product
+Benchmarking parse/fluid-rs/product: Warming up for 500.00 ms
+Benchmarking parse/fluid-rs/product: Collecting 50 samples in estimated 3.0022 s (1.7M iterations)
+Benchmarking parse/fluid-rs/product: Analyzing
+parse/fluid-rs/product  time:   [1.7581 µs 1.7639 µs 1.7701 µs]
+                        change: [-0.7670% +0.0223% +0.7498%] (p = 0.96 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high mild
+Benchmarking parse/liquid/product
+Benchmarking parse/liquid/product: Warming up for 500.00 ms
+Benchmarking parse/liquid/product: Collecting 50 samples in estimated 3.0112 s (117k iterations)
+Benchmarking parse/liquid/product: Analyzing
+parse/liquid/product    time:   [25.544 µs 25.645 µs 25.749 µs]
+                        change: [+0.2626% +1.3707% +3.0692%] (p = 0.04 < 0.05)
+                        Change within noise threshold.
+Found 2 outliers among 50 measurements (4.00%)
+  1 (2.00%) high mild
+  1 (2.00%) high severe
+
+Benchmarking parse_big/fluid-rs/blogpost
+Benchmarking parse_big/fluid-rs/blogpost: Warming up for 500.00 ms
+Benchmarking parse_big/fluid-rs/blogpost: Collecting 50 samples in estimated 3.0044 s (300k iterations)
+Benchmarking parse_big/fluid-rs/blogpost: Analyzing
+parse_big/fluid-rs/blogpost
+                        time:   [9.6501 µs 9.6890 µs 9.7290 µs]
+                        change: [+0.7015% +1.2647% +1.8897%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 2 outliers among 50 measurements (4.00%)
+  1 (2.00%) high mild
+  1 (2.00%) high severe
+Benchmarking parse_big/liquid/blogpost
+Benchmarking parse_big/liquid/blogpost: Warming up for 500.00 ms
+Benchmarking parse_big/liquid/blogpost: Collecting 50 samples in estimated 3.0422 s (15k iterations)
+Benchmarking parse_big/liquid/blogpost: Analyzing
+parse_big/liquid/blogpost
+                        time:   [197.24 µs 197.93 µs 198.68 µs]
+                        change: [+1.4235% +2.0381% +2.8064%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 3 outliers among 50 measurements (6.00%)
+  3 (6.00%) high severe
+
+Benchmarking render/fluid-rs/product_100
+Benchmarking render/fluid-rs/product_100: Warming up for 500.00 ms
+Benchmarking render/fluid-rs/product_100: Collecting 50 samples in estimated 3.0815 s (36k iterations)
+Benchmarking render/fluid-rs/product_100: Analyzing
+render/fluid-rs/product_100
+                        time:   [83.240 µs 83.503 µs 83.761 µs]
+                        change: [-1.4832% -0.7916% -0.0067%] (p = 0.03 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  3 (6.00%) high severe
+Benchmarking render/liquid/product_100
+Benchmarking render/liquid/product_100: Warming up for 500.00 ms
+Benchmarking render/liquid/product_100: Collecting 50 samples in estimated 3.0457 s (22k iterations)
+Benchmarking render/liquid/product_100: Analyzing
+render/liquid/product_100
+                        time:   [132.55 µs 133.25 µs 134.02 µs]
+                        change: [-2.6550% -1.9383% -1.3565%] (p = 0.00 < 0.05)
+                        Performance has improved.
+
+Benchmarking parse_and_render/fluid-rs/product_100
+Benchmarking parse_and_render/fluid-rs/product_100: Warming up for 500.00 ms
+Benchmarking parse_and_render/fluid-rs/product_100: Collecting 50 samples in estimated 3.0807 s (36k iterations)
+Benchmarking parse_and_render/fluid-rs/product_100: Analyzing
+parse_and_render/fluid-rs/product_100
+                        time:   [86.107 µs 86.465 µs 86.850 µs]
+                        change: [-2.3374% -1.7586% -1.1276%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 5 outliers among 50 measurements (10.00%)
+  3 (6.00%) high mild
+  2 (4.00%) high severe
+Benchmarking parse_and_render/liquid/product_100
+Benchmarking parse_and_render/liquid/product_100: Warming up for 500.00 ms
+Benchmarking parse_and_render/liquid/product_100: Collecting 50 samples in estimated 3.1860 s (19k iterations)
+Benchmarking parse_and_render/liquid/product_100: Analyzing
+parse_and_render/liquid/product_100
+                        time:   [161.23 µs 161.91 µs 162.62 µs]
+                        change: [+1.3770% +2.2064% +3.1959%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 2 outliers among 50 measurements (4.00%)
+  1 (2.00%) high mild
+  1 (2.00%) high severe
+
+Benchmarking render_simple_loop/fluid-rs/100_items
+Benchmarking render_simple_loop/fluid-rs/100_items: Warming up for 500.00 ms
+Benchmarking render_simple_loop/fluid-rs/100_items: Collecting 50 samples in estimated 2.0221 s (70k iterations)
+Benchmarking render_simple_loop/fluid-rs/100_items: Analyzing
+render_simple_loop/fluid-rs/100_items
+                        time:   [28.800 µs 28.952 µs 29.103 µs]
+                        change: [+0.2306% +1.5754% +2.7926%] (p = 0.02 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  2 (4.00%) high mild
+  1 (2.00%) high severe
+Benchmarking render_simple_loop/liquid/100_items
+Benchmarking render_simple_loop/liquid/100_items: Warming up for 500.00 ms
+Benchmarking render_simple_loop/liquid/100_items: Collecting 50 samples in estimated 2.0294 s (79k iterations)
+Benchmarking render_simple_loop/liquid/100_items: Analyzing
+render_simple_loop/liquid/100_items
+                        time:   [24.682 µs 24.805 µs 24.932 µs]
+                        change: [+0.4212% +1.3667% +2.1919%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 2 outliers among 50 measurements (4.00%)
+  1 (2.00%) high mild
+  1 (2.00%) high severe
+
+Benchmarking render_nested_loop/fluid-rs/10x10
+Benchmarking render_nested_loop/fluid-rs/10x10: Warming up for 500.00 ms
+Benchmarking render_nested_loop/fluid-rs/10x10: Collecting 50 samples in estimated 2.0455 s (50k iterations)
+Benchmarking render_nested_loop/fluid-rs/10x10: Analyzing
+render_nested_loop/fluid-rs/10x10
+                        time:   [39.557 µs 39.694 µs 39.839 µs]
+                        change: [-2.8206% -1.8298% -0.8185%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 5 outliers among 50 measurements (10.00%)
+  2 (4.00%) high mild
+  3 (6.00%) high severe
+Benchmarking render_nested_loop/liquid/10x10
+Benchmarking render_nested_loop/liquid/10x10: Warming up for 500.00 ms
+Benchmarking render_nested_loop/liquid/10x10: Collecting 50 samples in estimated 2.0229 s (41k iterations)
+Benchmarking render_nested_loop/liquid/10x10: Analyzing
+render_nested_loop/liquid/10x10
+                        time:   [48.598 µs 48.807 µs 49.039 µs]
+                        change: [+0.7570% +1.5841% +2.4234%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  2 (4.00%) high mild
+  1 (2.00%) high severe
+
+Benchmarking render_filter_heavy/fluid-rs/50_items_4_filters
+Benchmarking render_filter_heavy/fluid-rs/50_items_4_filters: Warming up for 500.00 ms
+Benchmarking render_filter_heavy/fluid-rs/50_items_4_filters: Collecting 50 samples in estimated 2.0048 s (31k iterations)
+Benchmarking render_filter_heavy/fluid-rs/50_items_4_filters: Analyzing
+render_filter_heavy/fluid-rs/50_items_4_filters
+                        time:   [62.504 µs 62.790 µs 63.080 µs]
+                        change: [+0.1407% +0.8107% +1.4499%] (p = 0.01 < 0.05)
+                        Change within noise threshold.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high mild
+Benchmarking render_filter_heavy/liquid/50_items_4_filters
+Benchmarking render_filter_heavy/liquid/50_items_4_filters: Warming up for 500.00 ms
+Benchmarking render_filter_heavy/liquid/50_items_4_filters: Collecting 50 samples in estimated 2.0017 s (43k iterations)
+Benchmarking render_filter_heavy/liquid/50_items_4_filters: Analyzing
+render_filter_heavy/liquid/50_items_4_filters
+                        time:   [46.294 µs 46.520 µs 46.752 µs]
+                        change: [+0.5796% +1.2796% +1.9402%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high severe
+
+Benchmarking render_assign_heavy/fluid-rs/100_items_5_assigns
+Benchmarking render_assign_heavy/fluid-rs/100_items_5_assigns: Warming up for 500.00 ms
+Benchmarking render_assign_heavy/fluid-rs/100_items_5_assigns: Collecting 50 samples in estimated 2.0440 s (28k iterations)
+Benchmarking render_assign_heavy/fluid-rs/100_items_5_assigns: Analyzing
+render_assign_heavy/fluid-rs/100_items_5_assigns
+                        time:   [70.369 µs 70.674 µs 70.969 µs]
+                        change: [+1.1861% +2.0409% +3.0031%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 3 outliers among 50 measurements (6.00%)
+  1 (2.00%) high mild
+  2 (4.00%) high severe
+Benchmarking render_assign_heavy/liquid/100_items_5_assigns
+Benchmarking render_assign_heavy/liquid/100_items_5_assigns: Warming up for 500.00 ms
+Benchmarking render_assign_heavy/liquid/100_items_5_assigns: Collecting 50 samples in estimated 2.1308 s (20k iterations)
+Benchmarking render_assign_heavy/liquid/100_items_5_assigns: Analyzing
+render_assign_heavy/liquid/100_items_5_assigns
+                        time:   [102.33 µs 102.83 µs 103.39 µs]
+                        change: [+0.1882% +0.8084% +1.4992%] (p = 0.02 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  2 (4.00%) high mild
+  1 (2.00%) high severe
+
+Benchmarking render_conditional/fluid-rs/100_items_if_else
+Benchmarking render_conditional/fluid-rs/100_items_if_else: Warming up for 500.00 ms
+Benchmarking render_conditional/fluid-rs/100_items_if_else: Collecting 50 samples in estimated 2.0309 s (47k iterations)
+Benchmarking render_conditional/fluid-rs/100_items_if_else: Analyzing
+render_conditional/fluid-rs/100_items_if_else
+                        time:   [41.217 µs 41.420 µs 41.638 µs]
+                        change: [-3.0859% -1.8082% +0.0056%] (p = 0.01 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  3 (6.00%) high severe
+Benchmarking render_conditional/liquid/100_items_if_else
+Benchmarking render_conditional/liquid/100_items_if_else: Warming up for 500.00 ms
+Benchmarking render_conditional/liquid/100_items_if_else: Collecting 50 samples in estimated 2.0293 s (47k iterations)
+Benchmarking render_conditional/liquid/100_items_if_else: Analyzing
+render_conditional/liquid/100_items_if_else
+                        time:   [42.840 µs 43.050 µs 43.272 µs]
+                        change: [-0.1311% +0.4930% +1.1874%] (p = 0.13 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high mild
+
+Benchmarking render_string_interpolation/fluid-rs/4_vars
+Benchmarking render_string_interpolation/fluid-rs/4_vars: Warming up for 500.00 ms
+Benchmarking render_string_interpolation/fluid-rs/4_vars: Collecting 50 samples in estimated 2.0159 s (128k iterations)
+Benchmarking render_string_interpolation/fluid-rs/4_vars: Analyzing
+render_string_interpolation/fluid-rs/4_vars
+                        time:   [14.873 µs 14.961 µs 15.047 µs]
+                        change: [+0.6505% +1.7417% +2.9774%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 50 measurements (6.00%)
+  1 (2.00%) high mild
+  2 (4.00%) high severe
+Benchmarking render_string_interpolation/liquid/4_vars
+Benchmarking render_string_interpolation/liquid/4_vars: Warming up for 500.00 ms
+Benchmarking render_string_interpolation/liquid/4_vars: Collecting 50 samples in estimated 2.0007 s (2.8M iterations)
+Benchmarking render_string_interpolation/liquid/4_vars: Analyzing
+render_string_interpolation/liquid/4_vars
+                        time:   [697.96 ns 701.51 ns 705.37 ns]
+                        change: [-1.4887% -0.8256% -0.1437%] (p = 0.02 < 0.05)
+                        Change within noise threshold.
+Found 2 outliers among 50 measurements (4.00%)
+  2 (4.00%) high mild
+

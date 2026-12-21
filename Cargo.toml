@@ -31,6 +31,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 name = "liquid_comparison"
 harness = false
 
+[[bin]]
+name = "mem_bench"
+path = "src/bin/mem_bench.rs"
+
 [profile.dev]
 opt-level = 1
 

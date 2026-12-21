@@ -123,6 +123,23 @@ impl Number {
         }
     }
 
+    /// Writes the rendered number directly to an output buffer without
+    /// intermediate String allocation. Used in the hot render path.
+    pub fn write_to(&self, output: &mut crate::output::Output) -> crate::error::Result<()> {
+        let scale = self.scale();
+        if scale == 0 {
+            if self.0.is_zero() {
+                return output.write("0");
+            }
+            return output.write_fmt(format_args!("{}", self.0.mantissa()));
+        }
+
+        // For non-zero-scale numbers, fall back to the allocating path.
+        // These are less common in benchmarks.
+        let s = self.render();
+        output.write(&s)
+    }
+
     pub fn add(self, other: Number) -> Number {
         Number(self.0 + other.0)
     }
