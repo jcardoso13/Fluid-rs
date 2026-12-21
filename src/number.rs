@@ -9,6 +9,34 @@
 use rust_decimal::prelude::*;
 use rust_decimal::{Decimal, RoundingStrategy};
 
+/// Format an i128 to a stack buffer without heap allocation.
+/// Returns the formatted string as a slice of the buffer.
+/// Uses digit-by-digit extraction which is faster than core::fmt for i128.
+fn format_i128_stack<'a>(value: i128, buf: &'a mut [u8; 40]) -> &'a str {
+    if value == 0 {
+        buf[0] = b'0';
+        return unsafe { std::str::from_utf8_unchecked(&buf[..1]) };
+    }
+
+    let neg = value < 0;
+    let mut n = value.unsigned_abs();
+    let mut pos = buf.len();
+
+    // Extract digits from least significant to most.
+    while n > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+
+    unsafe { std::str::from_utf8_unchecked(&buf[pos..]) }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Number(pub Decimal);
 
@@ -131,7 +159,11 @@ impl Number {
             if self.0.is_zero() {
                 return output.write("0");
             }
-            return output.write_fmt(format_args!("{}", self.0.mantissa()));
+            // Fast path: format mantissa to stack buffer, avoiding core::fmt
+            // and heap allocation. The mantissa for scale=0 IS the integer value.
+            let mut buf = [0u8; 40];
+            let s = format_i128_stack(self.0.mantissa(), &mut buf);
+            return output.write(s);
         }
 
         // For non-zero-scale numbers, fall back to the allocating path.
