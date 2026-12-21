@@ -171,12 +171,112 @@ impl TemplateOptions {
     }
 }
 
+/// Number of inline slots per frame before spilling to HashMap.
+/// Matches Fluid C#'s `Scope.InlineCapacity = 3` (loop var, forloop, parentloop).
+const INLINE_CAPACITY: usize = 3;
+
 struct Frame {
+    /// Inline slots for small scopes — avoids HashMap allocation.
+    /// Compared with `eq_ignore_ascii_case` (no allocation on lookup).
+    inline_names: [Option<String>; INLINE_CAPACITY],
+    inline_values: [Option<Value>; INLINE_CAPACITY],
+    inline_count: usize,
+    /// Overflow storage — only allocated when inline slots are full.
     values: HashMap<String, Value>,
     parent: usize,
     assignment: usize,
     /// The scope that was current when this frame was entered (restored on exit).
     previous: usize,
+}
+
+impl Frame {
+    fn new(parent: usize, assignment: usize, previous: usize) -> Self {
+        Frame {
+            inline_names: [None, None, None],
+            inline_values: [None, None, None],
+            inline_count: 0,
+            values: HashMap::new(),
+            parent,
+            assignment,
+            previous,
+        }
+    }
+
+    /// Look up a value by name, checking inline slots first (no allocation),
+    /// then the overflow HashMap (requires lowercase key).
+    fn get(&self, name: &str) -> Option<&Value> {
+        // Check inline slots first — case-insensitive, no allocation
+        for i in 0..self.inline_count {
+            if let Some(ref n) = self.inline_names[i] {
+                if n.eq_ignore_ascii_case(name) {
+                    return self.inline_values[i].as_ref();
+                }
+            }
+        }
+        // Fall back to HashMap — only allocate lowercase if HashMap has entries
+        if !self.values.is_empty() {
+            let key = name.to_lowercase();
+            self.values.get(&key)
+        } else {
+            None
+        }
+    }
+
+    /// Insert or update a value. Uses inline slots first, then HashMap overflow.
+    fn insert(&mut self, name: &str, value: Value) {
+        // Check if name already exists in inline slots (update in place)
+        for i in 0..self.inline_count {
+            if let Some(ref n) = self.inline_names[i] {
+                if n.eq_ignore_ascii_case(name) {
+                    self.inline_values[i] = Some(value);
+                    return;
+                }
+            }
+        }
+        // Check HashMap overflow
+        if !self.values.is_empty() {
+            let key = name.to_lowercase();
+            if self.values.contains_key(&key) {
+                self.values.insert(key, value);
+                return;
+            }
+        }
+        // Add to inline slots if available
+        if self.inline_count < INLINE_CAPACITY {
+            self.inline_names[self.inline_count] = Some(name.to_string());
+            self.inline_values[self.inline_count] = Some(value);
+            self.inline_count += 1;
+        } else {
+            // Slots full — spill to HashMap
+            self.values.insert(name.to_lowercase(), value);
+        }
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        for i in 0..self.inline_count {
+            if let Some(ref n) = self.inline_names[i] {
+                if n.eq_ignore_ascii_case(name) {
+                    return true;
+                }
+            }
+        }
+        if !self.values.is_empty() {
+            let key = name.to_lowercase();
+            self.values.contains_key(&key)
+        } else {
+            false
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let inline_iter = (0..self.inline_count).filter_map(move |i| {
+            match (&self.inline_names[i], &self.inline_values[i]) {
+                (Some(n), Some(v)) => Some((n, v)),
+                _ => None,
+            }
+        });
+        inline_iter.chain(self.values.iter())
+    }
 }
 
 const GLOBAL: usize = usize::MAX;
@@ -217,12 +317,7 @@ pub struct LoadedTemplate(pub Arc<crate::template::Template>, pub String);
 
 impl<'a> TemplateContext<'a> {
     pub fn new(options: &'a TemplateOptions) -> Self {
-        let root = Frame {
-            values: HashMap::new(),
-            parent: GLOBAL,
-            assignment: 0,
-            previous: 0,
-        };
+        let root = Frame::new(GLOBAL, 0, 0);
         TemplateContext {
             options,
             frames: vec![root],
@@ -276,23 +371,17 @@ impl<'a> TemplateContext<'a> {
     pub fn enter_template_scope(&mut self) {
         if self.current == self.root {
             let index = self.frames.len();
-            self.frames.push(Frame {
-                values: HashMap::new(),
-                parent: self.root,
-                assignment: index,
-                previous: self.root,
-            });
+            self.frames.push(Frame::new(self.root, index, self.root));
             self.current = index;
         }
     }
 
     /// Walks the scope chain starting from `scope_idx`; returns `Undefined` when unknown.
     pub fn get_from_scope(&self, scope_idx: usize, name: &str) -> Value {
-        let key = name.to_lowercase();
         let mut idx = scope_idx;
         loop {
             let frame = &self.frames[idx];
-            if let Some(v) = frame.values.get(&key) {
+            if let Some(v) = frame.get(name) {
                 return v.clone();
             }
             if frame.parent == GLOBAL {
@@ -317,7 +406,7 @@ impl<'a> TemplateContext<'a> {
             self.has_counters = true;
         }
         let target = self.frames[self.current].assignment;
-        self.frames[target].values.insert(name.to_lowercase(), value);
+        self.frames[target].insert(name, value);
     }
 
     /// Assigns into the current scope regardless of the assignment target.
@@ -325,18 +414,17 @@ impl<'a> TemplateContext<'a> {
         if !self.has_counters && name.starts_with(INCDEC_PREFIX) {
             self.has_counters = true;
         }
-        self.frames[self.current].values.insert(name.to_lowercase(), value);
+        self.frames[self.current].insert(name, value);
     }
 
     /// Gets a value defined directly on the current scope (not parent scopes).
     pub fn get_own(&self, name: &str) -> Option<Value> {
-        self.frames[self.current].values.get(&name.to_lowercase()).cloned()
+        self.frames[self.current].get(name).cloned()
     }
 
     /// Returns all `(name, Value)` pairs defined directly on the current scope.
     pub fn own_values(&self) -> Vec<(String, Value)> {
         self.frames[self.current]
-            .values
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
@@ -357,12 +445,7 @@ impl<'a> TemplateContext<'a> {
         };
         let index = self.frames.len();
         let assignment = if assignment == usize::MAX { index } else { assignment };
-        self.frames.push(Frame {
-            values: HashMap::new(),
-            parent,
-            assignment,
-            previous,
-        });
+        self.frames.push(Frame::new(parent, assignment, previous));
         self.current = index;
         Ok(index)
     }
@@ -515,10 +598,9 @@ impl<'a> TemplateContext<'a> {
         if !self.has_counters {
             return value;
         }
-        let key = name.to_lowercase();
         let mut idx = scope_idx;
         while idx != self.root && idx != GLOBAL {
-            if self.frames[idx].values.contains_key(&key) {
+            if self.frames[idx].contains_key(name) {
                 return value;
             }
             idx = self.frames[idx].parent;

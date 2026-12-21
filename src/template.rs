@@ -28,7 +28,9 @@ impl Template {
 
     /// Renders the template like `template.RenderAsync(context)` (no encoding).
     pub fn render(&self, ctx: &mut TemplateContext) -> Result<String> {
-        let mut output = Output::new(ctx.options.max_output_size);
+        // Pre-allocate 4KB — matches typical template output size.
+        // Fluid C# uses 40KB via WithOutputBufferSize(40 * 1024).
+        let mut output = Output::with_capacity(ctx.options.max_output_size, 4096);
         self.render_to(&mut output, &IdentityEncoder, ctx)?;
         Ok(output.into_string())
     }
@@ -38,7 +40,7 @@ impl Template {
         ctx: &mut TemplateContext,
         encoder: &dyn Encoder,
     ) -> Result<String> {
-        let mut output = Output::new(ctx.options.max_output_size);
+        let mut output = Output::with_capacity(ctx.options.max_output_size, 4096);
         self.render_to(&mut output, encoder, ctx)?;
         Ok(output.into_string())
     }
@@ -59,6 +61,9 @@ impl Template {
 impl TextSpan {
     /// Applies whitespace control, mirroring Fluid v3 `TextSpanStatement.PrepareBuffer`
     /// using `LiquidWhiteSpace.IsTrimmed`.
+    ///
+    /// Optimized to work with byte indices instead of `Vec<char>` — all Liquid
+    /// whitespace characters are single-byte ASCII, so no intermediate allocation.
     pub fn prepare(&self, options: &TemplateOptions) -> String {
         let strip_left = self.strip_left
             || (self.prev_is_tag && options.trimming.tag_right)
@@ -67,19 +72,24 @@ impl TextSpan {
             || (self.next_is_tag && options.trimming.tag_left)
             || (self.next_is_output && options.trimming.output_left);
 
-        let chars: Vec<char> = self.text.chars().collect();
-        if chars.is_empty() {
+        let text = &self.text;
+        if text.is_empty() {
             return String::new();
         }
 
-        let mut start: isize = 0;
-        let mut end: isize = chars.len() as isize - 1;
+        // Fast path: no stripping needed
+        if !strip_left && !strip_right {
+            return text.clone();
+        }
+
+        let bytes = text.as_bytes();
+        let mut start: usize = 0;
+        let mut end: usize = bytes.len();
 
         if strip_left {
-            let mut first_new_line: Option<isize> = None;
-            let mut i = start;
-            while i <= end {
-                let c = chars[i as usize];
+            let mut first_new_line: Option<usize> = None;
+            while start < end {
+                let c = bytes[start] as char;
                 if is_liquid_trimmed(c) {
                     start += 1;
                     if first_new_line.is_none() && c == '\n' {
@@ -88,7 +98,6 @@ impl TextSpan {
                 } else {
                     break;
                 }
-                i += 1;
             }
             if !options.greedy {
                 if let Some(pos) = first_new_line {
@@ -98,30 +107,29 @@ impl TextSpan {
         }
 
         if strip_right {
-            let mut last_new_line: Option<isize> = None;
-            let mut i = end;
-            while i >= start {
-                let c = chars[i as usize];
+            let mut last_new_line: Option<usize> = None;
+            while end > start {
+                let c = bytes[end - 1] as char;
                 if is_liquid_trimmed(c) {
                     if last_new_line.is_none() && c == '\n' {
-                        last_new_line = Some(end);
+                        last_new_line = Some(end - 1);
                     }
                     end -= 1;
                 } else {
                     break;
                 }
-                i -= 1;
             }
             if !options.greedy {
                 if let Some(pos) = last_new_line {
-                    end = pos;
+                    end = pos + 1;
                 }
             }
         }
 
-        if end < start {
+        if end <= start {
             return String::new();
         }
-        chars[start as usize..=end as usize].iter().collect()
+        // Safety: start and end are on ASCII char boundaries (all trimmed chars are ASCII)
+        text[start..end].to_string()
     }
 }

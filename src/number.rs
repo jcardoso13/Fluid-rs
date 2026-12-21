@@ -92,7 +92,9 @@ impl Number {
             if self.0.is_zero() {
                 return "0".to_string();
             }
-            return self.0.to_string();
+            // Fast path: format mantissa directly as integer, avoiding
+            // Decimal::to_string() overhead. For scale 0, mantissa IS the value.
+            return format!("{}", self.0.mantissa());
         }
 
         let small_threshold = Decimal::new(1, 4); // 0.0001

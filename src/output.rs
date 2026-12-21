@@ -56,6 +56,12 @@ impl Output {
         Output { buf: String::new(), max_output_size }
     }
 
+    /// Creates an output buffer with pre-allocated capacity.
+    /// Matches Fluid C#'s `WithOutputBufferSize` option.
+    pub fn with_capacity(max_output_size: usize, capacity: usize) -> Self {
+        Output { buf: String::with_capacity(capacity), max_output_size }
+    }
+
     pub fn write(&mut self, text: &str) -> Result<()> {
         if !text.is_empty() {
             if self.max_output_size > 0 && self.buf.len() + text.len() > self.max_output_size {

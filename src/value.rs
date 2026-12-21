@@ -106,6 +106,12 @@ impl Dict {
 
     pub fn insert(&mut self, key: impl Into<String>, value: Value) {
         let key = key.into();
+        // Fast path: exact match
+        if let Some(entry) = self.entries.iter_mut().find(|(k, _)| k == &key) {
+            entry.1 = value;
+            return;
+        }
+        // Slow path: case-insensitive match
         if let Some(entry) = self.entries.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
             entry.1 = value;
         } else {
@@ -114,10 +120,22 @@ impl Dict {
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
+        // Fast path: exact match (common when template case matches data case)
+        for (k, v) in &self.entries {
+            if k == key {
+                return Some(v);
+            }
+        }
+        // Slow path: case-insensitive match (Fluid parity requirement)
         self.entries.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
+        // Fast path: exact match
+        if self.entries.iter().any(|(k, _)| k == key) {
+            return true;
+        }
+        // Slow path: case-insensitive
         self.entries.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
     }
 
