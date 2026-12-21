@@ -1,0 +1,143 @@
+parse/fluid-rs/product  time:   [1.7376 µs 1.7431 µs 1.7489 µs]
+                        change: [-2.5182% -2.0571% -1.5968%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high mild
+parse/liquid/product    time:   [25.280 µs 25.338 µs 25.393 µs]
+                        change: [-0.4957% +0.1418% +0.9538%] (p = 0.72 > 0.05)
+                        No change in performance detected.
+Found 2 outliers among 50 measurements (4.00%)
+  2 (4.00%) high severe
+
+parse_big/fluid-rs/blogpost
+                        time:   [9.4118 µs 9.4375 µs 9.4623 µs]
+                        change: [-0.7979% -0.4299% -0.0217%] (p = 0.04 < 0.05)
+                        Change within noise threshold.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high severe
+parse_big/liquid/blogpost
+                        time:   [195.14 µs 195.76 µs 196.44 µs]
+                        change: [-1.0580% -0.3866% +0.2712%] (p = 0.27 > 0.05)
+                        No change in performance detected.
+Found 3 outliers among 50 measurements (6.00%)
+  2 (4.00%) high mild
+  1 (2.00%) high severe
+
+render/fluid-rs/product_100
+                        time:   [31.499 µs 31.614 µs 31.738 µs]
+                        change: [-0.3755% +0.0919% +0.5481%] (p = 0.71 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high mild
+render/liquid/product_100
+                        time:   [132.92 µs 133.43 µs 133.98 µs]
+                        change: [-0.2821% +0.1805% +0.6414%] (p = 0.45 > 0.05)
+                        No change in performance detected.
+Found 2 outliers among 50 measurements (4.00%)
+  2 (4.00%) high mild
+
+parse_and_render/fluid-rs/product_100
+                        time:   [33.717 µs 33.834 µs 33.956 µs]
+                        change: [-0.7339% +0.0117% +0.6085%] (p = 0.98 > 0.05)
+                        No change in performance detected.
+Found 12 outliers among 50 measurements (24.00%)
+  1 (2.00%) low mild
+  1 (2.00%) high mild
+  10 (20.00%) high severe
+parse_and_render/liquid/product_100
+                        time:   [158.23 µs 158.63 µs 159.05 µs]
+                        change: [-0.1701% +0.2730% +0.6752%] (p = 0.21 > 0.05)
+                        No change in performance detected.
+Found 3 outliers among 50 measurements (6.00%)
+  2 (4.00%) high mild
+  1 (2.00%) high severe
+
+render_simple_loop/fluid-rs/100_items
+                        time:   [7.8226 µs 7.8473 µs 7.8748 µs]
+                        change: [-0.5718% -0.1869% +0.2500%] (p = 0.37 > 0.05)
+                        No change in performance detected.
+Found 10 outliers among 50 measurements (20.00%)
+  2 (4.00%) high mild
+  8 (16.00%) high severe
+render_simple_loop/liquid/100_items
+                        time:   [25.430 µs 25.510 µs 25.601 µs]
+                        change: [+2.1093% +2.7652% +3.3294%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 7 outliers among 50 measurements (14.00%)
+  1 (2.00%) low severe
+  1 (2.00%) low mild
+  2 (4.00%) high mild
+  3 (6.00%) high severe
+
+render_nested_loop/fluid-rs/10x10
+                        time:   [17.913 µs 17.995 µs 18.095 µs]
+                        change: [+6.7930% +7.8645% +9.0415%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 4 outliers among 50 measurements (8.00%)
+  2 (4.00%) high mild
+  2 (4.00%) high severe
+render_nested_loop/liquid/10x10
+                        time:   [48.373 µs 48.577 µs 48.826 µs]
+                        change: [+0.1583% +0.5961% +1.1888%] (p = 0.01 < 0.05)
+                        Change within noise threshold.
+Found 8 outliers among 50 measurements (16.00%)
+  4 (8.00%) high mild
+  4 (8.00%) high severe
+
+render_filter_heavy/fluid-rs/50_items_4_filters
+                        time:   [37.769 µs 37.843 µs 37.942 µs]
+                        change: [-5.3499% -4.9129% -4.3590%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 9 outliers among 50 measurements (18.00%)
+  1 (2.00%) low mild
+  2 (4.00%) high mild
+  6 (12.00%) high severe
+render_filter_heavy/liquid/50_items_4_filters
+                        time:   [45.604 µs 45.784 µs 45.972 µs]
+                        change: [-0.8555% -0.2999% +0.2617%] (p = 0.30 > 0.05)
+                        No change in performance detected.
+Found 3 outliers among 50 measurements (6.00%)
+  3 (6.00%) high mild
+
+render_assign_heavy/fluid-rs/100_items_5_assigns
+                        time:   [32.997 µs 33.122 µs 33.258 µs]
+                        change: [-0.4070% +0.4660% +1.4556%] (p = 0.43 > 0.05)
+                        No change in performance detected.
+Found 6 outliers among 50 measurements (12.00%)
+  4 (8.00%) high mild
+  2 (4.00%) high severe
+render_assign_heavy/liquid/100_items_5_assigns
+                        time:   [107.00 µs 107.49 µs 108.08 µs]
+                        change: [+5.4015% +6.8267% +8.6341%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 7 outliers among 50 measurements (14.00%)
+  3 (6.00%) high mild
+  4 (8.00%) high severe
+
+render_conditional/fluid-rs/100_items_if_else
+                        time:   [19.415 µs 19.486 µs 19.555 µs]
+                        change: [-0.4919% +0.2401% +1.0255%] (p = 0.56 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 50 measurements (2.00%)
+  1 (2.00%) high severe
+render_conditional/liquid/100_items_if_else
+                        time:   [44.018 µs 44.199 µs 44.402 µs]
+                        change: [+2.6637% +3.0783% +3.4691%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 5 outliers among 50 measurements (10.00%)
+  3 (6.00%) high mild
+  2 (4.00%) high severe
+
+render_string_interpolation/fluid-rs/4_vars
+                        time:   [531.41 ns 531.65 ns 531.89 ns]
+                        change: [-5.5443% -5.0376% -4.6073%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 2 outliers among 50 measurements (4.00%)
+  2 (4.00%) low mild
+render_string_interpolation/liquid/4_vars
+                        time:   [730.40 ns 733.36 ns 736.54 ns]
+                        change: [+1.7966% +2.5605% +3.2715%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 2 outliers among 50 measurements (4.00%)
+  2 (4.00%) high mild
+

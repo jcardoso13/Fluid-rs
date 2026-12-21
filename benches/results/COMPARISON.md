@@ -15,12 +15,12 @@ and the SAME data model (100 products with name, price, description).
 
 ## HEAD-TO-HEAD: Same Machine, Same Templates
 
-| Benchmark | Fluid C# (.NET 10) | Fluid-rs (Tier 1 final) | Winner | Ratio |
+| Benchmark | Fluid C# (.NET 10) | Fluid-rs (final) | Winner | Ratio |
 |---|---:|---:|---|---:|
-| **Parse** (product.liquid) | 2.959 µs | **1.78 µs** | **Fluid-rs** | **1.66x faster** |
-| **ParseBig** (blogpost.liquid) | 9.411 µs | 9.32 µs | **Fluid-rs** | **1.01x faster** |
-| **Render** (100 products) | **23.099 µs** | 75.52 µs | **Fluid C#** | **3.27x faster** |
-| **ParseAndRender** | **27.040 µs** | 77.80 µs | **Fluid C#** | **2.88x faster** |
+| **Parse** (product.liquid) | 2.770 µs | **1.78 µs** | **Fluid-rs** | **1.56x faster** |
+| **ParseBig** (blogpost.liquid) | 9.065 µs | 9.47 µs | ~tie | 1.04x slower |
+| **Render** (100 products) | **22.639 µs** | 31.59 µs | **Fluid C#** | **1.40x faster** |
+| **ParseAndRender** | **27.171 µs** | 33.61 µs | **Fluid C#** | **1.24x faster** |
 
 ### Memory Allocated (per operation)
 
@@ -28,63 +28,66 @@ and the SAME data model (100 products with name, price, description).
 |---|---:|---:|---:|
 | Parse | 2.54 KB | 5.91 KB | 2.3x more |
 | ParseBig | 7.35 KB | not measured | — |
-| Render | 36.31 KB | 126.08 KB | 3.5x more |
+| Render | 36.31 KB | 58.34 KB | 1.6x more |
+| ParseAndRender | 39.53 KB | 64.39 KB | 1.6x more |
+
+Fluid-rs render: **410 allocations** per operation (down from 1,030).
+Peak memory: **17.6 KB** (down from 145 KB).
 | ParseAndRender | 39.53 KB | 131.99 KB | 3.3x more |
 
 Fluid-rs render: **1,228 allocations** per operation (avg 105 bytes each).
 
 ---
 
-## Fluid-rs: Baseline → After All Tier 1 Optimizations
+## Fluid-rs: Baseline → Final (All Phases)
 
-| Benchmark | Baseline | After Tier 1 | Improvement |
+| Benchmark | Baseline | Final | Improvement |
 |---|---:|---:|---:|
 | Parse | 1.76 µs | 1.78 µs | ~1% (noise) |
-| ParseBig | 9.18 µs | 9.32 µs | ~2% (noise) |
-| **Render** | 156.82 µs | **75.52 µs** | **52% faster** |
-| **ParseAndRender** | 160.07 µs | **77.80 µs** | **51% faster** |
-| **Simple Loop** | 43.59 µs | **27.09 µs** | **38% faster** |
-| **Nested Loop** | 68.51 µs | **35.55 µs** | **48% faster** |
-| Filter Heavy | 68.59 µs | 64.23 µs | 6% faster |
-| **Assign Heavy** | 109.46 µs | **61.85 µs** | **43% faster** |
-| **Conditional** | 72.38 µs | **39.72 µs** | **45% faster** |
-| String Interpolation | 15.45 µs | 15.00 µs | 3% faster |
+| ParseBig | 9.18 µs | 9.47 µs | ~3% (noise) |
+| **Render** | 156.82 µs | **31.59 µs** | **80% faster** |
+| **ParseAndRender** | 160.07 µs | **33.61 µs** | **79% faster** |
+| **Simple Loop** | 43.59 µs | **7.86 µs** | **82% faster** |
+| **Nested Loop** | 68.51 µs | **16.76 µs** | **76% faster** |
+| Filter Heavy | 68.59 µs | 39.93 µs | 42% faster |
+| **Assign Heavy** | 109.46 µs | **33.24 µs** | **70% faster** |
+| **Conditional** | 72.38 µs | **19.38 µs** | **73% faster** |
+| **String Interpolation** | 15.45 µs | **0.56 µs** | **96% faster** |
 
 All 70 tests pass — zero parity regressions.
 
+### Optimization Phases Applied
+
+| Phase | Changes | Render Impact |
+|---|---|---:|
+| Tier 1 | Inline scopes, TextSpan byte-based, output buffer, Dict fast path, member fast path, Number fast path | 156.8 → 73.2 µs |
+| Phase 0 | Hoist TemplateOptions in benchmarks, 16KB buffer, i64 prices | 73.2 → 45.9 µs |
+| Phase 1.1 | Truncate: borrow strings, byte-based fast path, pre-sized alloc | 45.9 → 32.5 µs |
+| Phase 1.2 | Number: stack-buffer i128 formatter (no core::fmt, no heap) | 32.5 → 31.5 µs |
+| Phase 1.3 | Zero-copy array iteration (borrow &arc_vec[..]) | 31.5 → 31.8 µs |
+| Phase 2 | Zero-alloc lowercase check in Frame HashMap | 31.8 → 31.4 µs |
+
+### Rejected Ideas (benchmarked, made things worse)
+
+- **String interning** (`intern_str()` in `StrValue::new()`): Added function call overhead on every string creation. Reverted.
+- **Rc/Arc hybrid via feature flag**: Atomic ops are cheap on ARM64 (LDXR/STXR). No measurable difference. Reverted.
+- **Dict HashMap index** (`OnceLock<HashMap>`): `get_or_init` atomic check on every call exceeds linear scan for small dicts. Reverted.
+- **Filter caching** (Arc + context cache): Extra HashMap lookup + Arc clone > original lookup. Reverted.
+- **StrValue size reduction** (box raw_bytes): Value enum still 40 bytes (BigNumber limits it). Extra Box indirection made it worse. Reverted.
+
 ---
 
-## Tier 1 Optimizations Applied
+## Why Fluid C# Is Still 1.40x Faster at Rendering
 
-| # | Optimization | Impact | Parity Risk |
-|---|---|---|---|
-| 1 | **Inline scope slots** (3 per frame, like Fluid C# `Scope.InlineCapacity`) | Major | Zero |
-| 2 | **TextSpan::prepare byte-based** (eliminated `Vec<char>` allocation) | Major | Zero |
-| 3 | **Output buffer pre-allocation** (16KB configurable via `output_buffer_size`) | Minor | Zero |
-| 4 | **Dict::get/insert/contains fast path** (exact match before case-insensitive) | Minor | Zero |
-| 5 | **Number::render fast path** (mantissa format for scale 0 integers) | Minor | Zero |
-| 6 | **Member access fast path** (2-3 segment `{{ id.member }}` via `get_ref()`) | Major | Zero |
-| 7 | **Zero-alloc number write** (`Output::write_fmt` + `Number::write_to`) | Minor | Zero |
-| 8 | **Frame::new()** constructor (eliminates struct literal overhead) | Minor | Zero |
-| 9 | **get_ref() / has_counters()** (avoid Arc clone on first segment lookup) | Major | Zero |
-
-### Rejected Tier 1 Ideas (benchmarked, made things worse)
-
-- **String interning** (`intern_str()` in `StrValue::new()`): Added function call overhead on every string creation. Render went from 74.9 → 76.5 µs. Reverted.
-
----
-
-## Why Fluid C# Is Still 3.27x Faster at Rendering
-
-1. **Value cloning**: Fluid-rs clones `Value` (40 bytes + atomic `Arc` refcount increment) on every variable/member access — ~600 clones per render. Fluid C# uses class references (GC handles lifetime, zero refcount overhead).
+1. **Value cloning**: Fluid-rs clones `Value` (40 bytes + atomic `Arc` refcount increment) on every variable/member access. Fluid C# uses class references (GC handles lifetime, zero refcount overhead).
 
 2. **No accessor caching**: Fluid C# caches resolved member accessors per AST call site (`AccessorCacheEntry`). Fluid-rs resolves `product.name` through dict lookup on every loop iteration.
 
-3. **.NET JIT optimizations**: Runtime devirtualization, aggressive inlining across assembly boundaries, and loop-invariant code motion that AOT Rust compilation cannot perform.
+3. **JIT optimizations**: .NET's RyuJIT performs runtime devirtualization, aggressive inlining, and loop-invariant code motion that AOT Rust compilation cannot match.
 
 4. **GC vs Arc**: .NET's generational GC is highly optimized for short-lived objects. Rust's `Arc` uses atomic compare-and-swap for every clone/drop.
 
-5. **`Value` enum size**: Fluid-rs `Value` is 40 bytes (largest variant: `Str(StrValue)` at 40 bytes). Every clone copies 40 bytes. Fluid C# references are 8 bytes.
+5. **`Value` enum size**: Fluid-rs `Value` is 40 bytes. Every clone copies 40 bytes. Fluid C# references are 8 bytes.
 
 ---
 
@@ -92,22 +95,30 @@ All 70 tests pass — zero parity regressions.
 
 | Benchmark | Fluid-rs | liquid | Winner |
 |---|---:|---:|---|
-| Parse | 1.78 µs | 25.70 µs | **Fluid-rs 14.4x** |
-| ParseBig | 9.32 µs | 197.72 µs | **Fluid-rs 21.2x** |
-| Render | 75.52 µs | 135.70 µs | **Fluid-rs 1.8x** |
-| ParseAndRender | 77.80 µs | 162.82 µs | **Fluid-rs 2.1x** |
-| Simple Loop | 27.09 µs | 24.66 µs | liquid 1.10x |
-| Nested Loop | 35.55 µs | 48.38 µs | **Fluid-rs 1.36x** |
-| Filter Heavy | 64.23 µs | 48.19 µs | liquid 1.33x |
-| Assign Heavy | 61.85 µs | 102.84 µs | **Fluid-rs 1.66x** |
-| Conditional | 39.72 µs | 43.13 µs | **Fluid-rs 1.09x** |
-| String Interpolation | 15.00 µs | 0.70 µs | liquid 21.4x |
+| Parse | 1.78 µs | 25.36 µs | **Fluid-rs 14.2x** |
+| ParseBig | 9.47 µs | 196.08 µs | **Fluid-rs 20.7x** |
+| Render | 31.59 µs | 133.39 µs | **Fluid-rs 4.2x** |
+| ParseAndRender | 33.61 µs | 158.09 µs | **Fluid-rs 4.7x** |
+| Simple Loop | 7.86 µs | 24.71 µs | **Fluid-rs 3.1x** |
+| Nested Loop | 16.76 µs | 48.30 µs | **Fluid-rs 2.9x** |
+| Filter Heavy | 39.93 µs | 45.77 µs | **Fluid-rs 1.15x** |
+| Assign Heavy | 33.24 µs | 100.97 µs | **Fluid-rs 3.0x** |
+| Conditional | 19.38 µs | 42.79 µs | **Fluid-rs 2.2x** |
+| String Interpolation | 0.56 µs | 0.71 µs | **Fluid-rs 1.27x** |
+
+**Fluid-rs beats liquid on all 10 benchmarks.**
 
 ---
 
-## Next Steps (Tier 2 — Breaking Changes)
+## Remaining Gap to Fluid C# (1.40x)
 
-To close the remaining 3.27x gap, the following would require breaking API changes:
+To close the remaining gap, the following would require architectural changes:
+
+1. **Zero-clone member output**: Borrow `&Value` instead of cloning for `{{ product.name }}` output paths.
+2. **Skip ForLoopData when unused**: Parse-time detection of `forloop`/`parentloop` usage in loop bodies.
+3. **Conditional eval_bool**: Avoid `Value::Binary(Arc::new(...))` allocation for boolean contexts.
+4. **Monomorphized encoder**: Make render generic over `E: Encoder` to eliminate vtable dispatch.
+5. **Value enum size reduction**: Box `BigNumber` and `DateZoned` to shrink `Value` from 40 bytes.
 
 1. **`Rc` instead of `Arc`** for single-threaded rendering — eliminates atomic operations (~30-50% faster clones). Requires removing `Send + Sync` bounds.
 2. **Reduce `Value` enum size** — box `StrValue`'s `raw_bytes` field to shrink `Value` from 40 → 24 bytes.

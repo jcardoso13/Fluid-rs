@@ -1,0 +1,27 @@
+Parse x1000 (per-op):
+  Total allocated:  6052000 bytes (5910.16 KB)
+  Peak memory:      5810 bytes (5.67 KB)
+  Allocation count: 33000
+  Avg alloc size:   183.4 bytes
+  Per operation: 6053.02 bytes
+
+Render x1000 (per-op):
+  Total allocated:  58335000 bytes (56967.77 KB)
+  Peak memory:      18042 bytes (17.62 KB)
+  Allocation count: 410000
+  Avg alloc size:   142.3 bytes
+  Per operation: 58335.00 bytes
+  Per operation allocations: 410.0
+
+ParseAndRender x1000 (per-op):
+  Total allocated:  64387000 bytes (62877.93 KB)
+  Peak memory:      22916 bytes (22.38 KB)
+  Allocation count: 443000
+  Avg alloc size:   145.3 bytes
+  Per operation: 64387.00 bytes
+
+Single Render (detailed):
+  Total allocated:  74854 bytes (73.10 KB)
+  Peak memory:      29437 bytes (28.75 KB)
+  Allocation count: 629
+  Avg alloc size:   119.0 bytes
