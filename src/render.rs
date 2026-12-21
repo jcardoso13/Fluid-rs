@@ -562,7 +562,20 @@ fn render_for(
     };
 
     let is_string = matches!(&evaluated, Value::Str(_));
-    let items: Vec<Value> = if is_string { Vec::new() } else { enumerate(&evaluated) };
+    // Zero-copy: borrow directly from Value::Array instead of cloning the
+    // entire Vec via enumerate(). Only materialize for Range/Dict/other types.
+    let items_owned: Vec<Value>;
+    let items: &[Value] = if is_string {
+        &[]
+    } else {
+        match &evaluated {
+            Value::Array(arc_vec) => &arc_vec[..],
+            _ => {
+                items_owned = enumerate(&evaluated);
+                &items_owned
+            }
+        }
+    };
 
     let offset_is_continue = matches!(
         offset,
