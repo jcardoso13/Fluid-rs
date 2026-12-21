@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>API Reference — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>API Reference</h1>
+        <p class="lead">Complete Rust API documentation for Fluid-rs. For auto-generated docs, see <a href="https://docs.rs/fluid-rs">docs.rs/fluid-rs</a>.</p>
+
+        <h2 id="template">Template</h2>
+        <p>The main entry point for parsing and rendering templates.</p>
+        <pre><code class="language-rust">use fluid_rs::Template;
+
+// Parse a template (panics on error)
+let template = Template::parse("Hello {{ name }}!").unwrap();
+
+// Parse with custom options
+let template = Template::parse_with(source, parser_options)?;
+
+// Render with a context
+let output = template.render(&mut context)?;
+
+// Render to a writer
+template.render_to(&mut context, &mut writer)?;</code></pre>
+
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Method</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>Template::parse(source)</code></td><td>Parse a template, panics on error</td></tr>
+              <tr><td><code>Template::try_parse(source)</code></td><td>Parse a template, returns Result</td></tr>
+              <tr><td><code>Template::parse_with(source, options)</code></td><td>Parse with custom ParserOptions</td></tr>
+              <tr><td><code>render(&mut ctx)</code></td><td>Render to String</td></tr>
+              <tr><td><code>render_to(&mut ctx, writer)</code></td><td>Render to a Write trait object</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="context">TemplateContext & TemplateOptions</h2>
+
+        <h3>TemplateOptions</h3>
+        <p>Configuration for the template engine.</p>
+        <pre><code class="language-rust">use fluid_rs::TemplateOptions;
+
+let mut options = TemplateOptions::default();
+
+// Parser options
+options.parser_options.allow_liquid_tag = true;
+options.parser_options.allow_functions = true;
+options.parser_options.max_parser_recursion_depth = 200;
+
+// Template loader for include/render
+options.loader = Some(Box::new(FileSystemLoader::new("./templates")));
+
+// Time zone for date filters
+options.time_zone = Some(chrono_tz::Europe::Lisbon);
+
+// Opt-in filter suites
+options = options
+    .with_money_filters()
+    .with_color_filters()
+    .with_random_filter();
+
+// Money configuration
+options.money = MoneyOptions::default()
+    .with_currency(MoneyCurrency::new("EUR", "€", 2));
+
+// Member access strategy
+options.member_access_strategy = MemberAccessStrategy::Uniform;</code></pre>
+
+        <h3>TemplateContext</h3>
+        <p>Holds variables, scopes, and rendering state.</p>
+        <pre><code class="language-rust">use fluid_rs::{TemplateContext, TemplateOptions, Value};
+
+let options = TemplateOptions::default();
+let mut ctx = TemplateContext::new(&options);
+
+// Set variables in the current scope
+ctx.set("name", Value::str("world"));
+ctx.set("count", Value::int(42));
+
+// Get a variable
+let val = ctx.get("name");
+
+// Push/pop scopes (for include/render)
+ctx.enter_child_scope();
+ctx.exit_child_scope();
+
+// Local variables (render tag isolation)
+ctx.set_local("item", Value::str("x"));</code></pre>
+
+        <h2 id="values">Value</h2>
+        <p>The runtime value model. All Liquid values are represented by the <code>Value</code> enum.</p>
+        <pre><code class="language-rust">use fluid_rs::Value;
+
+// Constructors
+Value::nil()
+Value::bool(true)
+Value::int(42)
+Value::float(3.14)
+Value::decimal(Decimal::new(314, 2))
+Value::str("hello")
+Value::array(vec![Value::int(1), Value::int(2)])
+Value::dict(Dict::new())
+Value::range(RangeData::new(1, 5))
+Value::date(DateTime::now())
+
+// From JSON
+let val = fluid_rs::from_json(&serde_json::json!({"key": "value"}));
+
+// Type checks
+val.is_nil()
+val.is_truthy()
+val.is_array()
+val.is_string()
+val.to_value_string()  // Liquid string coercion</code></pre>
+
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Variant</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>Value::Nil</code></td><td>Null/undefined value</td></tr>
+              <tr><td><code>Value::Bool</code></td><td>Boolean true/false</td></tr>
+              <tr><td><code>Value::Int</code></td><td>64-bit integer</td></tr>
+              <tr><td><code>Value::BigInt</code></td><td>Arbitrary precision integer</td></tr>
+              <tr><td><code>Value::Float</code></td><td>64-bit float</td></tr>
+              <tr><td><code>Value::Decimal</code></td><td>Decimal (rust_decimal)</td></tr>
+              <tr><td><code>Value::BigNumber</code></td><td>Arbitrary precision float</td></tr>
+              <tr><td><code>Value::String</code></td><td>String with encode flag</td></tr>
+              <tr><td><code>Value::Array</code></td><td>Ordered list of values</td></tr>
+              <tr><td><code>Value::Dict</code></td><td>Case-insensitive ordered map</td></tr>
+              <tr><td><code>Value::Range</code></td><td>Inclusive range (1..5)</td></tr>
+              <tr><td><code>Value::Date</code></td><td>DateTime with timezone</td></tr>
+              <tr><td><code>Value::SelfRef</code></td><td>self reference (Liquid::SelfDrop)</td></tr>
+              <tr><td><code>Value::Function</code></td><td>Native function (opt-in)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="loaders">Template Loaders</h2>
+
+        <h3>FileSystemLoader</h3>
+        <pre><code class="language-rust">use fluid_rs::FileSystemLoader;
+
+let loader = FileSystemLoader::new("./templates")
+    .with_extension("liquid")
+    .with_extension("html");</code></pre>
+
+        <h3>MemoryLoader</h3>
+        <pre><code class="language-rust">use fluid_rs::MemoryLoader;
+
+let loader = MemoryLoader::new()
+    .with_template("header", "<h1>{{ title }}</h1>")
+    .with_template("footer", "<p>Copyright</p>");</code></pre>
+
+        <h3>Custom Loader</h3>
+        <pre><code class="language-rust">use fluid_rs::{TemplateLoader, Template, ParserOptions};
+
+struct MyLoader;
+
+impl TemplateLoader for MyLoader {
+    fn load(&self, name: &str, options: &ParserOptions) -> fluid_rs::Result<Option<Template>> {
+        // Load from database, HTTP, etc.
+        let source = fetch_template(name)?;
+        Ok(Some(Template::parse_with(&source, options.clone())?))
+    }
+}</code></pre>
+
+        <h2 id="filters-api">Filter Registry</h2>
+        <p>Register custom filters:</p>
+        <pre><code class="language-rust">use fluid_rs::{FilterRegistry, FilterArgs, Value};
+
+fn my_filter(input: &Value, args: &FilterArgs, ctx: &TemplateContext) -> fluid_rs::Result<Value> {
+    let s = input.to_value_string();
+    Ok(Value::str(format!("[{}]", s)))
+}
+
+let mut options = TemplateOptions::default();
+options.filters.register("my_filter", my_filter);
+
+// Now: {{ 'hello' | my_filter }} → "[hello]"</code></pre>
+
+        <h2 id="extra-filters">Extra Filters (DataFilters)</h2>
+        <pre><code class="language-rust">use fluid_rs::extra_filters;
+
+let mut options = TemplateOptions::default();
+extra_filters::register_filters(&mut options);
+
+// 22 additional filters now available:
+// padleft, padright, secret, xml, json_no_brackets, datatype,
+// create_object, create_list, add_to_list, coalesce, ...</code></pre>
+
+        <h2 id="extra-tags">Extra Tags</h2>
+        <pre><code class="language-rust">use fluid_rs::extra_tags;
+
+let mut options = TemplateOptions::default();
+extra_tags::register_tags(&mut options.parser_options);
+
+// Adds: {% capture_json var %}...{% endcapture_json %}
+//       {% capture_xml var %}...{% endcapture_xml %}</code></pre>
+
+        <h2 id="errors">Error Handling</h2>
+        <pre><code class="language-rust">use fluid_rs::{LiquidError, ErrorKind};
+
+match template.render(&mut ctx) {
+    Ok(output) => println!("{}", output),
+    Err(e) => {
+        match e.kind {
+            ErrorKind::Parse => eprintln!("Parse error: {}", e),
+            ErrorKind::Render => eprintln!("Render error: {}", e),
+            ErrorKind::Filter => eprintln!("Filter error: {}", e),
+            _ => eprintln!("Error: {}", e),
+        }
+    }
+}</code></pre>
+
+        <h2 id="output-encoding">Output Encoding</h2>
+        <pre><code class="language-rust">use fluid_rs::{Encoder, HtmlEncoder, IdentityEncoder};
+
+// HTML encode output (default for web)
+let options = TemplateOptions::default()
+    .with_encoder(HtmlEncoder::default());
+
+// No encoding (raw output)
+let options = TemplateOptions::default()
+    .with_encoder(IdentityEncoder);
+
+// Custom encoder
+struct MyEncoder;
+impl Encoder for MyEncoder {
+    fn encode(&self, input: &str) -> String {
+        input.replace("&", "&amp;")
+    }
+}</code></pre>
+
+        <nav class="page-nav">
+          <a href="language-reference.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← Language Reference</span>
+          </a>
+          <a href="architecture.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">Architecture →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a> · <a href="https://docs.rs/fluid-rs">docs.rs</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

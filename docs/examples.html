@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Examples — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>Examples Cookbook</h1>
+        <p class="lead">Common patterns and recipes for Liquid templates with Fluid-rs.</p>
+
+        <h2>String Manipulation</h2>
+
+        <h3>Title Case a String</h3>
+        <pre><code class="language-liquid">{% assign words = title | split: ' ' %}
+{% for word in words %}
+  {{ word | capitalize }}{% unless forloop.last %} {% endunless %}
+{% endfor %}
+
+{# Input: "hello world" → Output: "Hello World" #}</code></pre>
+
+        <h3>Truncate with Ellipsis</h3>
+        <pre><code class="language-liquid">{{ article.body | strip_html | truncatewords: 50 }}
+{{ long_text | truncate: 100, '...' }}</code></pre>
+
+        <h3>URL Slug Generation</h3>
+        <pre><code class="language-liquid">{% assign slug = title | downcase | replace: ' ', '-' | replace: '.', '' %}
+{{ slug }}
+{# Input: "Hello World!" → Output: "hello-world!" #}</code></pre>
+
+        <h2>Collections</h2>
+
+        <h3>Filter and Transform a List</h3>
+        <pre><code class="language-liquid">{% assign active_users = users | where: 'active', true %}
+{% assign names = active_users | map: 'name' | join: ', ' %}
+{{ names }}</code></pre>
+
+        <h3>Group Items by Category</h3>
+        <pre><code class="language-liquid">{% assign grouped = products | group_by: 'category' %}
+{% for group in grouped %}
+  <h2>{{ group.key }}</h2>
+  <ul>
+  {% for item in group.items %}
+    <li>{{ item.name }}</li>
+  {% endfor %}
+  </ul>
+{% endfor %}</code></pre>
+
+        <h3>Pagination</h3>
+        <pre><code class="language-liquid">{% assign page_size = 10 %}
+{% assign page = params.page | default: 1 | times: 1 %}
+{% assign offset = page | minus: 1 | times: page_size %}
+
+{% for item in items limit:page_size offset:offset %}
+  {{ item.name }}
+{% endfor %}</code></pre>
+
+        <h2>Conditionals</h2>
+
+        <h3>Default Values</h3>
+        <pre><code class="language-liquid">{{ user.name | default: 'Guest' }}
+{{ settings.theme | default: 'light' }}</code></pre>
+
+        <h3>Complex Conditions</h3>
+        <pre><code class="language-liquid">{% if user.active and user.subscription == 'premium' %}
+  Welcome, premium member!
+{% elsif user.active %}
+  Welcome back!
+{% else %}
+  Please activate your account.
+{% endif %}</code></pre>
+
+        <h3>Case / When Multi-Way Branch</h3>
+        <pre><code class="language-liquid">{% case shipping_method %}
+  {% when 'standard' %}
+    Delivery in 5-7 business days.
+  {% when 'express' or 'overnight' %}
+    Delivery in 1-2 business days.
+  {% else %}
+    Contact us for shipping options.
+{% endcase %}</code></pre>
+
+        <h2>Template Composition</h2>
+
+        <h3>Layout with Include</h3>
+        <pre><code class="language-liquid"><%-- _layout.liquid --%>
+<!DOCTYPE html>
+<html>
+<head><title>{{ page_title }}</title></head>
+<body>
+  {% include 'header' %}
+  <main>{{ content }}</main>
+  {% include 'footer' %}
+</body>
+</html></code></pre>
+
+        <h3>Reusable Card with Render</h3>
+        <pre><code class="language-liquid"><%-- _card.liquid --%>
+<div class="card">
+  <h3>{{ card_title }}</h3>
+  <p>{{ card_body }}</p>
+</div>
+
+<%-- usage --%>
+{% render 'card', card_title: 'Hello', card_body: 'World' %}
+{% for product in products %}
+  {% render 'card', card_title: product.name, card_body: product.description %}
+{% endfor %}</code></pre>
+
+        <h3>Passing Collections to Partials</h3>
+        <pre><code class="language-liquid">{% render 'product_list', products: collection.products, title: 'Featured' %}
+
+<%-- _product_list.liquid --%>
+<h2>{{ title }}</h2>
+{% for product in products %}
+  {{ product.name }} — {{ product.price | money }}
+{% endfor %}</code></pre>
+
+        <h2>Data Transformation</h2>
+
+        <h3>JSON to CSV</h3>
+        <pre><code class="language-liquid">Name,Email,Role
+{% for user in users %}
+{{ user.name | replace: ',', '' }},{{ user.email }},{{ user.role }}
+{% endfor %}</code></pre>
+
+        <h3>Build a JSON Object</h3>
+        <pre><code class="language-liquid">{% capture output %}
+{
+  "name": {{ user.name | json }},
+  "email": {{ user.email | json }},
+  "tags": [{% for tag in user.tags %}{{ tag | json }}{% unless forloop.last %},{% endunless %}{% endfor %}]
+}
+{% endcapture %}
+{{ output }}</code></pre>
+
+        <h3>XML Generation</h3>
+        <pre><code class="language-liquid"><?xml version="1.0" encoding="UTF-8"?>
+<users>
+{% for user in users %}
+  <user id="{{ user.id }}">
+    <name>{{ user.name | escape }}</name>
+    <email>{{ user.email | escape }}</email>
+  </user>
+{% endfor %}
+</users></code></pre>
+
+        <h2>Date & Time</h2>
+
+        <h3>Format Current Date</h3>
+        <pre><code class="language-liquid">{{ 'now' | date: '%Y-%m-%d' }}
+{{ 'now' | date: '%B %d, %Y' }}        ← "January 15, 2024"
+{{ 'now' | date: '%Y-%m-%d %H:%M:%S %Z' }}</code></pre>
+
+        <h3>Time Zone Conversion</h3>
+        <pre><code class="language-liquid">{% assign lisbon_time = 'now' | time_zone: 'Europe/Lisbon' %}
+{{ lisbon_time | date: '%Y-%m-%d %H:%M %Z' }}</code></pre>
+
+        <h3>Relative Dates</h3>
+        <pre><code class="language-liquid">{% assign expiry = order.created_at | date: '%s' | plus: 2592000 %}
+{{ expiry | date: '%Y-%m-%d' }}  ← 30 days from creation</code></pre>
+
+        <h2>Math & Numbers</h2>
+
+        <h3>Shopping Cart Total</h3>
+        <pre><code class="language-liquid">{% assign total = 0 %}
+{% for item in cart.items %}
+  {% assign line = item.price | times: item.quantity %}
+  {% assign total = total | plus: line %}
+{% endfor %}
+
+Subtotal: {{ total | money }}
+Tax (23%): {{ total | times: 0.23 | money }}
+Total: {{ total | times: 1.23 | money }}</code></pre>
+
+        <h3>Percentage Calculation</h3>
+        <pre><code class="language-liquid">{% assign percentage = completed | times: 100.0 | divided_by: total %}
+{{ percentage | round: 1 }}% complete</code></pre>
+
+        <h2>Fluid v3 Macros (Opt-In)</h2>
+
+        <h3>Define and Use a Macro</h3>
+        <pre><code class="language-liquid">{% macro input_field(name, label, type='text', value='') %}
+  <label for="{{ name }}">{{ label }}</label>
+  <input type="{{ type }}" id="{{ name }}" name="{{ name }}" value="{{ value }}">
+{% endmacro %}
+
+{{ input_field('email', 'Email Address', type='email') }}
+{{ input_field('password', 'Password', type='password') }}</code></pre>
+
+        <h3>Import Macros from Another File</h3>
+        <pre><code class="language-liquid"><%-- macros.liquid --%>
+{% macro badge(text, color='blue') %}
+  <span class="badge badge-{{ color }}">{{ text }}</span>
+{% endmacro %}
+
+<%-- page.liquid --%>
+{% from 'macros' import badge %}
+{{ badge('New', 'green') }}
+{{ badge('Sale', 'red') }}</code></pre>
+
+        <h2>CloudLiquid DataFilters</h2>
+
+        <h3>Padding Strings</h3>
+        <pre><code class="language-liquid">{{ '42' | padleft: 10, '0' }}   ← "0000000042"
+{{ 'hi' | padright: 10, '.' }}  ← "hi........"</code></pre>
+
+        <h3>Build Objects Dynamically</h3>
+        <pre><code class="language-liquid">{% assign obj = '' | create_object %}
+{% assign obj = obj | set_property: 'name', 'Ada' %}
+{% assign obj = obj | set_property: 'role', 'admin' %}
+{{ obj | json }}  ← {"name":"Ada","role":"admin"}</code></pre>
+
+        <h3>Coalesce Null Values</h3>
+        <pre><code class="language-liquid">{{ nil | coalesce: empty | coalesce: 'fallback' }}  ← "fallback"
+{{ user.nickname | coalesce: user.name | coalesce: 'Anonymous' }}</code></pre>
+
+        <h2>Error Handling Patterns</h2>
+
+        <h3>Graceful Degradation</h3>
+        <pre><code class="language-liquid">{% assign items = data.items | default: empty %}
+{% if items != empty %}
+  {% for item in items %}{{ item }}{% endfor %}
+{% else %}
+  No items available.
+{% endif %}</code></pre>
+
+        <h3>Safe Navigation</h3>
+        <pre><code class="language-liquid">{{ user.profile.bio | default: 'No bio available' }}
+{{ order.shipping.address.city | default: 'Unknown' }}</code></pre>
+
+        <nav class="page-nav">
+          <a href="parity.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← Parity & Fidelity</span>
+          </a>
+          <span></span>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parity & Fidelity — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>Parity & Fidelity</h1>
+        <p class="lead">Fluid-rs targets behavioral parity with Fluid v3.0.1 — including its quirks. This page documents the deliberate semantic decisions that make Fluid-rs a drop-in replacement.</p>
+
+        <div class="callout callout-success">
+          <div class="callout-icon">✓</div>
+          <div class="callout-content">
+            <p><strong>Validated by 126+ golden-file tests.</strong> Every behavior documented here is verified against the actual .NET Fluid implementation. When Fluid-rs and Fluid disagree, the test fails.</p>
+          </div>
+        </div>
+
+        <h2>Truthiness</h2>
+        <p>Only <code>nil</code>, <code>undefined</code>, and <code>false</code> are falsy. This matches Ruby/Liquid semantics, not JavaScript or Python.</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Value</th><th>Fluid-rs</th><th>JavaScript</th><th>Python</th></tr></thead>
+            <tbody>
+              <tr><td><code>0</code></td><td class="text-center">✅ truthy</td><td>❌ falsy</td><td>❌ falsy</td></tr>
+              <tr><td><code>""</code></td><td class="text-center">✅ truthy</td><td>❌ falsy</td><td>❌ falsy</td></tr>
+              <tr><td><code>[]</code></td><td class="text-center">✅ truthy</td><td>✅ truthy</td><td>❌ falsy</td></tr>
+              <tr><td><code>empty</code></td><td class="text-center">✅ truthy</td><td>—</td><td>—</td></tr>
+              <tr><td><code>blank</code></td><td class="text-center">✅ truthy</td><td>—</td><td>—</td></tr>
+              <tr><td><code>nil</code></td><td class="text-center">❌ falsy</td><td>❌ falsy</td><td>❌ falsy</td></tr>
+              <tr><td><code>false</code></td><td class="text-center">❌ falsy</td><td>❌ falsy</td><td>❌ falsy</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Equality Semantics</h2>
+        <p>Fluid's equality is deliberately asymmetric and type-strict in surprising ways:</p>
+
+        <h3>Asymmetric Empty Collection Equality</h3>
+        <pre><code class="language-liquid">{{ [] == nil }}   ← true  (empty array equals nil)
+{{ nil == [] }}   ← false (nil does NOT equal empty array)
+{{ "" == nil }}   ← true  (empty string equals nil)
+{{ nil == "" }}   ← false (asymmetric!)</code></pre>
+
+        <h3>Type-Strict Equality</h3>
+        <pre><code class="language-liquid">{{ 1 == "1" }}    ← false (integer ≠ string)
+{{ 1.0 == 1 }}    ← true  (float equals integer)
+{{ 1 == 1.0 }}    ← true  (symmetric for numbers)
+{{ "1" == 1 }}    ← false (string ≠ integer)</code></pre>
+
+        <h3>Comparison Edge Cases</h3>
+        <pre><code class="language-liquid">{{ nil <= nil }}  ← false (nil is not comparable to itself)
+{{ nil >= nil }}  ← false
+{{ nil == nil }}  ← true  (but equality works)</code></pre>
+
+        <h2>Number Formatting</h2>
+        <p>Fluid-rs uses <code>rust_decimal</code> with Ruby/Fluid v3 formatting rules:</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Input</th><th>Output</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>2.50</code></td><td><code>2.5</code></td><td>Trailing zeros removed</td></tr>
+              <tr><td><code>1.00</code></td><td><code>1.0</code></td><td>At least one decimal place</td></tr>
+              <tr><td><code>0.0001</code></td><td><code>0.0001</code></td><td>Normal notation</td></tr>
+              <tr><td><code>0.00001</code></td><td><code>1.0e-05</code></td><td>Scientific below 0.0001</td></tr>
+              <tr><td><code>1000000</code></td><td><code>1000000</code></td><td>No thousand separators</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Ruby Floor Division & Modulo</h3>
+        <pre><code class="language-liquid">{{ 7 | divided_by: 2 }}   ← 3   (floor division)
+{{ -7 | divided_by: 2 }}  ← -4  (floor, not truncate!)
+{{ -7 | modulo: 2 }}      ← 1   (Ruby modulo, always non-negative for positive divisor)
+{{ 7 | modulo: -2 }}      ← -1  (sign follows divisor)</code></pre>
+
+        <h3>Away-From-Zero Rounding</h3>
+        <pre><code class="language-liquid">{{ 2.5 | round }}       ← 3   (away from zero, not banker's)
+{{ -2.5 | round }}      ← -3  (away from zero)
+{{ 2.5 | round: 0 }}    ← 3
+{{ 1.25 | round: 1 }}   ← 1.3
+{{ 125 | round: -1 }}   ← 130 (negative digits round left of decimal)</code></pre>
+
+        <h3>BigNumber Promotion</h3>
+        <p>Integers that overflow <code>i64</code> automatically promote to arbitrary-precision <code>BigNumber</code>:</p>
+        <pre><code class="language-liquid">{% assign big = 9223372036854775807 %}
+{{ big | plus: 1 }}  ← 9223372036854775808 (no overflow!)
+{{ big.size }}       ← 8 (Ruby Integer#size — bytes in machine representation)
+{{ big[0] }}         ← 1 (Ruby Integer#[] — bit indexing)</code></pre>
+
+        <h2>Binary Expression Rendering</h2>
+        <div class="callout callout-warning">
+          <div class="callout-icon">⚠️</div>
+          <div class="callout-content">
+            <p>This is one of Fluid's most surprising behaviors: binary expressions <strong>render as their left operand</strong>, not as <code>true</code>/<code>false</code>.</p>
+          </div>
+        </div>
+        <pre><code class="language-liquid">{{ 2 == 3 }}           ← renders "2" (the left operand!)
+{{ 2 == 2 }}           ← renders "2"
+{{ "a" == "b" }}       ← renders "a"
+
+{{ 2 == 3 | json }}    ← renders "false" (stringified for filters)
+{{ (2 == 3) | json }}  ← renders "false"
+
+{% if 2 == 3 %}        ← correctly evaluates to false for conditionals
+  never shown
+{% endif %}</code></pre>
+
+        <h2>Logical Operators</h2>
+        <p><code>and</code> and <code>or</code> fold <strong>right-to-left</strong> and short-circuit:</p>
+        <pre><code class="language-liquid">{% if true or false and false %}
+  ← true (evaluates as: true or (false and false))
+{% endif %}
+
+{% if false and true or true %}
+  ← true (evaluates as: false and (true or true) → false, then... wait, right-to-left!)
+  ← Actually: (false and true) or true → false or true → true
+{% endif %}</code></pre>
+
+        <div class="callout callout-info">
+          <div class="callout-icon">💡</div>
+          <div class="callout-content">
+            <p>Liquid has no traditional operator precedence. For complex conditions, nest <code>{% if %}</code> tags or enable <code>allow_parentheses</code>.</p>
+          </div>
+        </div>
+
+        <h2>Whitespace Control</h2>
+        <p>Whitespace control matches <code>TextSpanStatement.PrepareBuffer</code> exactly:</p>
+        <pre><code class="language-liquid">Hello {{- "world" -}} !     ← "Helloworld!"
+Hello {{ "world" }} !       ← "Hello world !"
+
+{# ASCII LiquidWhiteSpace includes NUL trimming #}
+"abc\0\0" {{- "" }}         ← NUL bytes are trimmed</code></pre>
+
+        <h3>Capture Preserves Whitespace</h3>
+        <pre><code class="language-liquid">{% capture x %}
+  hello
+{% endcapture %}
+{{ x }}  ← preserves inner newlines and indentation</code></pre>
+
+        <h2>For Loop Semantics</h2>
+
+        <h3>Collection Coercion</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Value</th><th>For Loop Behavior</th></tr></thead>
+            <tbody>
+              <tr><td>Empty string <code>""</code></td><td>Treated as empty collection (loop doesn't execute)</td></tr>
+              <tr><td>Non-empty string <code>"abc"</code></td><td>Treated as single-item collection</td></tr>
+              <tr><td>Hash/Dict</td><td>Iterates as <code>[key, value]</code> pairs</td></tr>
+              <tr><td>Range <code>(1..3)</code></td><td>Iterates 1, 2, 3 (inclusive)</td></tr>
+              <tr><td><code>nil</code></td><td>Empty collection</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>offset:continue</h3>
+        <p>Cursor is shared per source/identifier across loops:</p>
+        <pre><code class="language-liquid">{% for i in (1..10) limit:3 %}{{ i }}{% endfor %}
+<!-- renders: 123 -->
+
+{% for i in (1..10) offset:continue limit:3 %}{{ i }}{% endfor %}
+<!-- renders: 456 (continues from where the previous left off) --></code></pre>
+
+        <h2>Cycle Tag</h2>
+        <p>Counters are shared between literal-only unnamed cycles with the same shape:</p>
+        <pre><code class="language-liquid">{% for i in (1..4) %}
+  {% cycle 'a', 'b' %}
+{% endfor %}
+<!-- renders: a b a b -->
+
+{% for i in (1..4) %}
+  {% cycle 'a', 'b' %}  ← same shape, shares counter!
+{% endfor %}
+<!-- renders: a b a b (continues from previous cycle) --></code></pre>
+
+        <h2>Increment / Decrement</h2>
+        <p>These use a <code>$$incdec$$$</code> shadow namespace:</p>
+        <pre><code class="language-liquid">{% increment counter %}  ← echoes 0 (pre-increment), counter is now 1
+{% increment counter %}  ← echoes 1 (pre-increment), counter is now 2
+{% decrement counter %}  ← echoes 1 (post-decrement), counter is now 1
+{% decrement counter %}  ← echoes 0 (post-decrement), counter is now 0</code></pre>
+
+        <h2>Include vs Render</h2>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Feature</th><th>{% include %}</th><th>{% render %}</th></tr></thead>
+            <tbody>
+              <tr><td>Scope</td><td>Shared (can read/write parent variables)</td><td>Isolated (only passed variables)</td></tr>
+              <tr><td><code>forloop</code> binding</td><td>Yes (with <code>for</code> parameter)</td><td>Yes (with <code>for</code> parameter)</td></tr>
+              <tr><td>Nested include in render</td><td>✅ Allowed</td><td>❌ Disallowed</td></tr>
+              <tr><td>Variable assignments</td><td>Affect parent scope</td><td>Local to the render</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Comparison Error Messages</h2>
+        <p>Fluid-rs reproduces the reference's asymmetric error messages:</p>
+        <pre><code class="language-liquid">{{ 1 < "a" }}  ← Error: "comparison of Integer with String failed"
+{{ 1 > "a" }}  ← Error: "comparison of Integer with other type failed"
+{{ 1 < 1.5 }}  ← OK (numeric comparison)</code></pre>
+
+        <h2>Known Intentional Differences</h2>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Difference</th><th>Reason</th></tr></thead>
+            <tbody>
+              <tr><td>Strings indexed by Unicode scalar values, not UTF-16 code units</td><td>Rust <code>char</code> semantics — <code>"héllo"[1]</code> is <code>'é'</code> not a surrogate half</td></tr>
+              <tr><td>Culture fixed to invariant</td><td>.NET culture-sensitive number/date formatting has no direct Rust equivalent</td></tr>
+              <tr><td><code>format_number</code>/<code>format_string</code>/<code>format_date</code> support common .NET specifiers</td><td>Full .NET format grammar is impractical to port completely</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Running the Parity Tests</h2>
+        <pre><code class="language-bash"># Run all tests including parity suite
+cargo test
+
+# Run only the parity tests
+cargo test --test parity
+
+# Run Fluid v3 specific tests
+cargo test --test fluid_v3
+
+# Regenerate golden files from .NET oracle (requires .NET SDK)
+tests/gen_expected.sh</code></pre>
+
+        <nav class="page-nav">
+          <a href="architecture.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← Architecture</span>
+          </a>
+          <a href="examples.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">Examples →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

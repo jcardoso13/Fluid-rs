@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Getting Started — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="language-reference.html#tags"><span class="nav-icon">🏷️</span> Tags</a></li>
+          <li><a href="language-reference.html#filters"><span class="nav-icon">🔧</span> Filters</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>Getting Started</h1>
+        <p class="lead">Everything you need to go from zero to rendering Liquid templates in Rust.</p>
+
+        <h2 id="installation">Installation</h2>
+        <p>Add Fluid-rs to your <code>Cargo.toml</code>:</p>
+        <pre><code class="language-toml">[dependencies]
+fluid-rs = "1.0"
+serde_json = "1"  # optional, for JSON interop</code></pre>
+
+        <p>Or add it with cargo:</p>
+        <pre><code class="language-bash">cargo add fluid-rs</code></pre>
+
+        <h2 id="first-template">Your First Template</h2>
+        <div class="steps">
+          <div class="step">
+            <h4>Parse a template</h4>
+            <p>Templates are parsed once and can be rendered many times with different contexts.</p>
+            <pre><code class="language-rust">use fluid_rs::Template;
+
+let template = Template::parse("Hello {{ name }}!")?;</code></pre>
+          </div>
+          <div class="step">
+            <h4>Create a context</h4>
+            <p>The context holds your variables and options.</p>
+            <pre><code class="language-rust">use fluid_rs::{TemplateContext, TemplateOptions};
+
+let options = TemplateOptions::default();
+let mut context = TemplateContext::new(&options);</code></pre>
+          </div>
+          <div class="step">
+            <h4>Set variables</h4>
+            <p>Add values to the context scope.</p>
+            <pre><code class="language-rust">use fluid_rs::Value;
+
+context.set("name", Value::str("world"));</code></pre>
+          </div>
+          <div class="step">
+            <h4>Render</h4>
+            <p>Render the template with the context.</p>
+            <pre><code class="language-rust">let output = template.render(&mut context)?;
+println!("{}", output);  // "Hello world!"</code></pre>
+          </div>
+        </div>
+
+        <h3>Complete Example</h3>
+        <pre><code class="language-rust">use fluid_rs::{Template, TemplateContext, TemplateOptions, Value};
+
+fn main() -> fluid_rs::Result<()> {
+    let template = Template::parse(
+        "Hello {{ user.name | capitalize }}! You have {{ orders.size }} orders."
+    )?;
+
+    let options = TemplateOptions::default();
+    let mut context = TemplateContext::new(&options);
+
+    context.set("user", fluid_rs::from_json(&serde_json::json!({ "name": "ada" })));
+    context.set("orders", fluid_rs::from_json(&serde_json::json!([1, 2, 3])));
+
+    let output = template.render(&mut context)?;
+    println!("{}", output);  // "Hello Ada! You have 3 orders."
+
+    Ok(())
+}</code></pre>
+
+        <h2 id="json-interop">JSON Interop</h2>
+        <p>Fluid-rs has first-class JSON support. Convert any <code>serde_json::Value</code> into the Liquid value model:</p>
+        <pre><code class="language-rust">use fluid_rs::from_json;
+
+let value = from_json(&serde_json::json!({
+    "items": [1, 2, 3],
+    "nested": { "key": "value" },
+    "count": 42,
+    "active": true,
+    "nothing": null
+}));
+
+// Use in templates:
+// {{ items.size }} → 3
+// {{ nested.key }} → "value"
+// {{ count }} → 42</code></pre>
+
+        <div class="callout callout-info">
+          <div class="callout-icon">💡</div>
+          <div class="callout-content">
+            <p>The entire JSON document is also accessible as <code>data</code> in templates when using the <code>from_json</code> helper with <code>TemplateContext</code>.</p>
+          </div>
+        </div>
+
+        <h2 id="template-loading">Template Loading</h2>
+        <p>For <code>{% include %}</code> and <code>{% render %}</code> tags, configure a template loader:</p>
+
+        <div class="tabs">
+          <div class="tab-list">
+            <button class="tab-btn active">FileSystemLoader</button>
+            <button class="tab-btn">MemoryLoader</button>
+          </div>
+          <div class="tab-panel active">
+            <pre><code class="language-rust">use fluid_rs::{FileSystemLoader, TemplateOptions};
+
+let loader = FileSystemLoader::new("./templates");
+let mut options = TemplateOptions::default();
+options.loader = Some(Box::new(loader));
+
+// Now {% include 'header' %} resolves to ./templates/header.liquid</code></pre>
+          </div>
+          <div class="tab-panel">
+            <pre><code class="language-rust">use fluid_rs::{MemoryLoader, TemplateOptions};
+
+let loader = MemoryLoader::new()
+    .with_template("header", "<h1>{{ title }}</h1>")
+    .with_template("footer", "<p>&copy; 2024</p>");
+
+let mut options = TemplateOptions::default();
+options.loader = Some(Box::new(loader));</code></pre>
+          </div>
+        </div>
+
+        <h2 id="parser-options">Parser Options</h2>
+        <p>Configure parsing behavior to match your needs:</p>
+        <pre><code class="language-rust">use fluid_rs::TemplateOptions;
+
+let mut options = TemplateOptions::default();
+
+// Fluid v3 opt-in features (all false by default)
+options.parser_options.allow_liquid_tag = true;              // {% liquid %}
+options.parser_options.allow_parentheses = true;             // (expr) grouping
+options.parser_options.allow_functions = true;               // macros, from
+options.parser_options.allow_trailing_question_mark = true;  // foo?
+options.parser_options.allow_string_escape_sequences = true; // \n in strings
+
+// Safety limit
+options.parser_options.max_parser_recursion_depth = 200;</code></pre>
+
+        <h2 id="opt-in-features">Opt-In Feature Suites</h2>
+
+        <h3>Money Filters (Shopify)</h3>
+        <pre><code class="language-rust">use fluid_rs::{MoneyCurrency, MoneyOptions, TemplateOptions};
+
+let mut options = TemplateOptions::default()
+    .with_money_filters();
+
+options.money = MoneyOptions::default()
+    .with_currency(MoneyCurrency::new("EUR", "€", 2));
+
+// {{ 1234.5 | money }} → "€1,234.50"</code></pre>
+
+        <h3>Color Filters</h3>
+        <pre><code class="language-rust">let options = TemplateOptions::default()
+    .with_color_filters();
+
+// {{ '#ff0000' | color_to_rgb }} → "rgb(255, 0, 0)"
+// {{ '#ff0000' | color_lighten: 20 }} → "#ff6666"</code></pre>
+
+        <h3>Macros & Functions (Fluid v3)</h3>
+        <pre><code class="language-rust">let mut options = TemplateOptions::default();
+options.allow_functions = true;
+
+let tpl = Template::parse_with(
+    r#"{% macro greet(name, greeting='Hello') %}{{ greeting }} {{ name }}!{% endmacro %}
+       {{ greet('world') }}"#,
+    options.parser_options(),
+)?;
+// → "Hello world!"</code></pre>
+
+        <h3>CloudLiquid DataFilters</h3>
+        <pre><code class="language-rust">let mut options = TemplateOptions::default();
+fluid_rs::extra_filters::register_filters(&mut options);
+
+// Now available: padleft, padright, secret, xml, json_no_brackets,
+// datatype, create_object, create_list, coalesce, format_date_time, ...</code></pre>
+
+        <h2 id="next-steps">Next Steps</h2>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-icon">📚</div>
+            <h3>Language Reference</h3>
+            <p>Learn all tags, filters, and language semantics.</p>
+            <a href="language-reference.html">Explore →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">🔌</div>
+            <h3>API Reference</h3>
+            <p>Dive deep into the Rust API surface.</p>
+            <a href="api-reference.html">Explore →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">📦</div>
+            <h3>Examples</h3>
+            <p>Common patterns and recipes.</p>
+            <a href="examples.html">Explore →</a>
+          </div>
+        </div>
+
+        <nav class="page-nav">
+          <a href="index.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← Overview</span>
+          </a>
+          <a href="language-reference.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">Language Reference →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

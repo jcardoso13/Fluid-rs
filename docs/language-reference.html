@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Language Reference — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="#tags"><span class="nav-icon">🏷️</span> Tags</a></li>
+          <li><a href="#filters"><span class="nav-icon">🔧</span> Filters</a></li>
+          <li><a href="#operators"><span class="nav-icon">⚖️</span> Operators</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>Language Reference</h1>
+        <p class="lead">Complete reference for the Liquid template language as implemented by Fluid-rs, with Fluid v3.0.1 behavioral parity.</p>
+
+        <h2 id="tags">Tags</h2>
+        <p>Tags control the logic and flow of templates. They are wrapped in <code>{%</code> and <code>%}</code>.</p>
+
+        <h3>Output</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Syntax</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{{ }</code></td><td>Output a value</td><td><code>{{ user.name }}</code></td></tr>
+              <tr><td><code>{{- }}</code></td><td>Output with left whitespace trim</td><td><code>{{- value -}}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Variable Tags</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% assign %}</code></td><td>Assign a value to a variable</td><td><code>{% assign x = 5 %}</code></td></tr>
+              <tr><td><code>{% capture %}</code></td><td>Capture block output into a variable</td><td><code>{% capture msg %}Hello{% endcapture %}</code></td></tr>
+              <tr><td><code>{% increment %}</code></td><td>Increment counter, echo pre-increment value</td><td><code>{% increment counter %}</code></td></tr>
+              <tr><td><code>{% decrement %}</code></td><td>Decrement counter, echo post-decrement value</td><td><code>{% decrement counter %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Control Flow Tags</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% if %}</code></td><td>Conditional block</td><td><code>{% if x > 5 %}big{% endif %}</code></td></tr>
+              <tr><td><code>{% elsif %}</code></td><td>Else-if branch</td><td><code>{% elsif x > 0 %}positive{% endif %}</code></td></tr>
+              <tr><td><code>{% else %}</code></td><td>Else branch</td><td><code>{% else %}small{% endif %}</code></td></tr>
+              <tr><td><code>{% unless %}</code></td><td>Inverse conditional</td><td><code>{% unless x %}not x{% endunless %}</code></td></tr>
+              <tr><td><code>{% case %}</code></td><td>Multi-way branch</td><td><code>{% case x %}{% when 1 %}one{% endcase %}</code></td></tr>
+              <tr><td><code>{% when %}</code></td><td>Case branch (supports <code>or</code>)</td><td><code>{% when 1 or 2 %}one or two{% endcase %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Iteration Tags</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% for %}</code></td><td>Loop over a collection</td><td><code>{% for item in items %}{{ item }}{% endfor %}</code></td></tr>
+              <tr><td><code>{% else %}</code> (in for)</td><td>Empty collection fallback</td><td><code>{% for %}{% else %}empty{% endfor %}</code></td></tr>
+              <tr><td><code>{% break %}</code></td><td>Exit the loop</td><td><code>{% if x %}{% break %}{% endif %}</code></td></tr>
+              <tr><td><code>{% continue %}</code></td><td>Skip to next iteration</td><td><code>{% continue %}</code></td></tr>
+              <tr><td><code>{% tablerow %}</code></td><td>Generate HTML table rows</td><td><code>{% tablerow item in items cols:3 %}{{ item }}{% endtablerow %}</code></td></tr>
+              <tr><td><code>{% cycle %}</code></td><td>Cycle through values</td><td><code>{% cycle 'odd', 'even' %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>forloop object</h4>
+        <p>Available inside <code>{% for %}</code> loops:</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Property</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>forloop.index</code></td><td>Current iteration (1-based)</td></tr>
+              <tr><td><code>forloop.index0</code></td><td>Current iteration (0-based)</td></tr>
+              <tr><td><code>forloop.rindex</code></td><td>Remaining iterations (1-based)</td></tr>
+              <tr><td><code>forloop.rindex0</code></td><td>Remaining iterations (0-based)</td></tr>
+              <tr><td><code>forloop.first</code></td><td>True on first iteration</td></tr>
+              <tr><td><code>forloop.last</code></td><td>True on last iteration</td></tr>
+              <tr><td><code>forloop.length</code></td><td>Total number of iterations</td></tr>
+              <tr><td><code>forloop.parentloop</code></td><td>Parent loop object (nested loops)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>for tag parameters</h4>
+        <pre><code class="language-liquid">{% for item in items limit:5 offset:2 reversed %}
+{% for item in items offset:continue %}  <!-- shared cursor -->
+{% for item in (1..5) %}                   <!-- range --></code></pre>
+
+        <h3>Template Tags</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% include %}</code></td><td>Include template (shared scope)</td><td><code>{% include 'header' %}</code></td></tr>
+              <tr><td><code>{% render %}</code></td><td>Render template (isolated scope)</td><td><code>{% render 'card', product: p %}</code></td></tr>
+              <tr><td><code>{% liquid %}</code></td><td>Compact tag syntax (opt-in)</td><td><code>{% liquid assign x = 5 %}</code></td></tr>
+              <tr><td><code>{% comment %}</code></td><td>Block comment (not output)</td><td><code>{% comment %}hidden{% endcomment %}</code></td></tr>
+              <tr><td><code>{% raw %}</code></td><td>Unprocessed output</td><td><code>{% raw %}{{ not_evaluated }}{% endraw %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Fluid v3 Opt-In Tags</h3>
+        <div class="callout callout-warning">
+          <div class="callout-icon">⚠️</div>
+          <div class="callout-content">
+            <p>These tags require <code>options.allow_functions = true</code>.</p>
+          </div>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tag</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>{% macro %}</code></td><td>Define a reusable macro</td><td><code>{% macro greet(name) %}Hi {{ name }}{% endmacro %}</code></td></tr>
+              <tr><td><code>{% from %}</code></td><td>Import macros from another template</td><td><code>{% from 'macros' import greet %}</code></td></tr>
+              <tr><td><code>{% call %}</code></td><td>Call a macro with a block</td><td><code>{% call greet('world') %}...{% endcall %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <hr class="divider">
+
+        <h2 id="filters">Filters</h2>
+        <p>Filters modify output. They are chained with <code>|</code> and can take arguments after <code>:</code>.</p>
+        <pre><code class="language-liquid">{{ value | filter1 | filter2: arg1, arg2 }}</code></pre>
+
+        <h3>String Filters (24)</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Filter</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>append</code></td><td>Append a string</td><td><code>{{ 'a' | append: 'b' }}</code> → <code>ab</code></td></tr>
+              <tr><td><code>capitalize</code></td><td>Capitalize first letter</td><td><code>{{ 'hello' | capitalize }}</code> → <code>Hello</code></td></tr>
+              <tr><td><code>downcase</code></td><td>Lowercase</td><td><code>{{ 'HELLO' | downcase }}</code> → <code>hello</code></td></tr>
+              <tr><td><code>upcase</code></td><td>Uppercase</td><td><code>{{ 'hello' | upcase }}</code> → <code>HELLO</code></td></tr>
+              <tr><td><code>strip</code></td><td>Trim both sides</td><td><code>{{ ' x ' | strip }}</code> → <code>x</code></td></tr>
+              <tr><td><code>lstrip</code></td><td>Trim left side</td><td><code>{{ ' x ' | lstrip }}</code> → <code>x </code></td></tr>
+              <tr><td><code>rstrip</code></td><td>Trim right side</td><td><code>{{ ' x ' | rstrip }}</code> → <code> x</code></td></tr>
+              <tr><td><code>strip_newlines</code></td><td>Remove newlines</td><td><code>{{ text | strip_newlines }}</code></td></tr>
+              <tr><td><code>newlines_to_br</code></td><td>Newlines to &lt;br/&gt;</td><td><code>{{ text | newline_to_br }}</code></td></tr>
+              <tr><td><code>replace</code></td><td>Replace all occurrences</td><td><code>{{ 'aaa' | replace: 'a', 'b' }}</code> → <code>bbb</code></td></tr>
+              <tr><td><code>replace_first</code></td><td>Replace first occurrence</td><td><code>{{ 'aaa' | replace_first: 'a', 'b' }}</code> → <code>baa</code></td></tr>
+              <tr><td><code>remove</code></td><td>Remove all occurrences</td><td><code>{{ 'aaa' | remove: 'a' }}</code> → <code></code></td></tr>
+              <tr><td><code>remove_first</code></td><td>Remove first occurrence</td><td><code>{{ 'aaa' | remove_first: 'a' }}</code> → <code>aa</code></td></tr>
+              <tr><td><code>split</code></td><td>Split into array</td><td><code>{{ 'a,b,c' | split: ',' }}</code> → <code>[a,b,c]</code></td></tr>
+              <tr><td><code>truncate</code></td><td>Truncate to length</td><td><code>{{ 'hello' | truncate: 3 }}</code> → <code>hel...</code></td></tr>
+              <tr><td><code>truncatewords</code></td><td>Truncate to word count</td><td><code>{{ 'one two three' | truncatewords: 2 }}</code> → <code>one two...</code></td></tr>
+              <tr><td><code>escape</code></td><td>HTML escape</td><td><code>{{ '<b>' | escape }}</code> → <code>&lt;b&gt;</code></td></tr>
+              <tr><td><code>escape_once</code></td><td>HTML escape (no double-encode)</td><td><code>{{ '&lt;' | escape_once }}</code> → <code>&lt;</code></td></tr>
+              <tr><td><code>h</code></td><td>Alias for escape (Encode=false)</td><td><code>{{ x | h }}</code></td></tr>
+              <tr><td><code>url_encode</code></td><td>URL encode</td><td><code>{{ 'a b' | url_encode }}</code> → <code>a%20b</code></td></tr>
+              <tr><td><code>url_decode</code></td><td>URL decode</td><td><code>{{ 'a%20b' | url_decode }}</code> → <code>a b</code></td></tr>
+              <tr><td><code>slice</code></td><td>Substring by index</td><td><code>{{ 'hello' | slice: 1, 3 }}</code> → <code>ell</code></td></tr>
+              <tr><td><code>squish</code></td><td>Collapse whitespace</td><td><code>{{ ' a  b ' | squish }}</code> → <code>a b</code></td></tr>
+              <tr><td><code>prepend</code></td><td>Prepend a string</td><td><code>{{ 'b' | prepend: 'a' }}</code> → <code>ab</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Array Filters (18)</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Filter</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>join</code></td><td>Join with separator</td><td><code>{{ arr | join: ', ' }}</code></td></tr>
+              <tr><td><code>first</code></td><td>First element</td><td><code>{{ arr | first }}</code></td></tr>
+              <tr><td><code>last</code></td><td>Last element</td><td><code>{{ arr | last }}</code></td></tr>
+              <tr><td><code>size</code></td><td>Number of elements</td><td><code>{{ arr | size }}</code></td></tr>
+              <tr><td><code>reverse</code></td><td>Reverse order</td><td><code>{{ arr | reverse }}</code></td></tr>
+              <tr><td><code>sort</code></td><td>Sort ascending</td><td><code>{{ arr | sort }}</code></td></tr>
+              <tr><td><code>sort_natural</code></td><td>Case-insensitive sort</td><td><code>{{ arr | sort_natural }}</code></td></tr>
+              <tr><td><code>uniq</code></td><td>Remove duplicates</td><td><code>{{ arr | uniq }}</code></td></tr>
+              <tr><td><code>compact</code></td><td>Remove nil values</td><td><code>{{ arr | compact }}</code></td></tr>
+              <tr><td><code>concat</code></td><td>Concatenate arrays</td><td><code>{{ a | concat: b }}</code></td></tr>
+              <tr><td><code>map</code></td><td>Extract property from each</td><td><code>{{ items | map: 'name' }}</code></td></tr>
+              <tr><td><code>where</code></td><td>Filter by property value</td><td><code>{{ items | where: 'type', 'x' }}</code></td></tr>
+              <tr><td><code>sum</code></td><td>Sum numeric values</td><td><code>{{ arr | sum }}</code></td></tr>
+              <tr><td><code>find</code></td><td>Find first matching</td><td><code>{{ arr | find: 'key', 'val' }}</code></td></tr>
+              <tr><td><code>find_index</code></td><td>Index of first match</td><td><code>{{ arr | find_index: 'key', 'val' }}</code></td></tr>
+              <tr><td><code>reject</code></td><td>Reverse of where</td><td><code>{{ items | reject: 'type', 'x' }}</code></td></tr>
+              <tr><td><code>group_by</code></td><td>Group by property</td><td><code>{{ items | group_by: 'type' }}</code></td></tr>
+              <tr><td><code>sample</code></td><td>Random element(s)</td><td><code>{{ arr | sample: 3 }}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Math Filters (12)</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Filter</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>abs</code></td><td>Absolute value</td><td><code>{{ -5 | abs }}</code> → <code>5</code></td></tr>
+              <tr><td><code>ceil</code></td><td>Round up</td><td><code>{{ 1.2 | ceil }}</code> → <code>2</code></td></tr>
+              <tr><td><code>floor</code></td><td>Round down</td><td><code>{{ 1.8 | floor }}</code> → <code>1</code></td></tr>
+              <tr><td><code>round</code></td><td>Round (away from zero)</td><td><code>{{ 2.5 | round }}</code> → <code>3</code></td></tr>
+              <tr><td><code>divided_by</code></td><td>Division (Ruby floor)</td><td><code>{{ 7 | divided_by: 2 }}</code> → <code>3</code></td></tr>
+              <tr><td><code>minus</code></td><td>Subtraction</td><td><code>{{ 5 | minus: 2 }}</code> → <code>3</code></td></tr>
+              <tr><td><code>plus</code></td><td>Addition</td><td><code>{{ 5 | plus: 2 }}</code> → <code>7</code></td></tr>
+              <tr><td><code>times</code></td><td>Multiplication</td><td><code>{{ 5 | times: 2 }}</code> → <code>10</code></td></tr>
+              <tr><td><code>modulo</code></td><td>Modulo (Ruby floor)</td><td><code>{{ -7 | modulo: 2 }}</code> → <code>1</code></td></tr>
+              <tr><td><code>at_least</code></td><td>Minimum value</td><td><code>{{ 5 | at_least: 10 }}</code> → <code>10</code></td></tr>
+              <tr><td><code>at_most</code></td><td>Maximum value</td><td><code>{{ 5 | at_most: 3 }}</code> → <code>3</code></td></tr>
+              <tr><td><code>default</code></td><td>Default if nil/false/empty</td><td><code>{{ nil | default: 'x' }}</code> → <code>x</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Date Filters</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Filter</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>date</code></td><td>Format date with strftime</td><td><code>{{ now | date: '%Y-%m-%d' }}</code></td></tr>
+              <tr><td><code>time_zone</code></td><td>Convert to IANA time zone</td><td><code>{{ now | time_zone: 'Europe/Lisbon' }}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Full Ruby <code>strftime</code> flags supported, including <code>%Z</code> for time zone names. Configure the default time zone with <code>TemplateOptions::time_zone</code>.</p>
+
+        <h3>Type & Utility Filters (14)</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Filter</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>json</code></td><td>JSON encode (System.Text.Json compatible)</td><td><code>{{ obj | json }}</code></td></tr>
+              <tr><td><code>inspect</code></td><td>Debug representation</td><td><code>{{ obj | inspect }}</code></td></tr>
+              <tr><td><code>size</code></td><td>Size of string/array/hash</td><td><code>{{ 'hello' | size }}</code> → <code>5</code></td></tr>
+              <tr><td><code>empty</code></td><td>Empty literal</td><td><code>{% if x == empty %}</code></td></tr>
+              <tr><td><code>blank</code></td><td>Blank literal</td><td><code>{% if x == blank %}</code></td></tr>
+              <tr><td><code>nil</code></td><td>Nil literal</td><td><code>{% if x == nil %}</code></td></tr>
+              <tr><td><code>md5</code></td><td>MD5 hash</td><td><code>{{ 'hello' | md5 }}</code></td></tr>
+              <tr><td><code>sha1</code></td><td>SHA-1 hash</td><td><code>{{ 'hello' | sha1 }}</code></td></tr>
+              <tr><td><code>sha256</code></td><td>SHA-256 hash</td><td><code>{{ 'hello' | sha256 }}</code></td></tr>
+              <tr><td><code>hmac_sha1</code></td><td>HMAC-SHA1</td><td><code>{{ 'msg' | hmac_sha1: 'key' }}</code></td></tr>
+              <tr><td><code>hmac_sha256</code></td><td>HMAC-SHA256</td><td><code>{{ 'msg' | hmac_sha256: 'key' }}</code></td></tr>
+              <tr><td><code>base64_encode</code></td><td>Base64 encode</td><td><code>{{ 'hello' | base64_encode }}</code></td></tr>
+              <tr><td><code>base64_decode</code></td><td>Base64 decode</td><td><code>{{ 'aGVsbG8=' | base64_decode }}</code></td></tr>
+              <tr><td><code>base64_url_safe_encode</code></td><td>URL-safe Base64 encode</td><td><code>{{ 'hello' | base64_url_safe_encode }}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Opt-In Filter Suites</h3>
+
+        <h4>Money Filters (Shopify)</h4>
+        <p>Enable with <code>TemplateOptions::with_money_filters()</code>:</p>
+        <div class="tag-list">
+          <span class="tag">money</span>
+          <span class="tag">money_with_currency</span>
+          <span class="tag">money_without_currency</span>
+          <span class="tag">money_without_trailing_zeros</span>
+        </div>
+
+        <h4>Color Filters</h4>
+        <p>Enable with <code>TemplateOptions::with_color_filters()</code>:</p>
+        <div class="tag-list">
+          <span class="tag">color_to_rgb</span>
+          <span class="tag">color_to_hex</span>
+          <span class="tag">color_to_hsl</span>
+          <span class="tag">color_extract</span>
+          <span class="tag">color_modify</span>
+          <span class="tag">color_brightness</span>
+          <span class="tag">color_saturate</span>
+          <span class="tag">color_desaturate</span>
+          <span class="tag">color_lighten</span>
+          <span class="tag">color_darken</span>
+          <span class="tag">color_difference</span>
+          <span class="tag">brightness_difference</span>
+          <span class="tag">color_contrast</span>
+        </div>
+
+        <h4>CloudLiquid DataFilters (22)</h4>
+        <p>Enable with <code>fluid_rs::extra_filters::register_filters(&mut options)</code>:</p>
+        <div class="tag-list">
+          <span class="tag">padleft</span>
+          <span class="tag">padright</span>
+          <span class="tag">json_no_brackets</span>
+          <span class="tag">xml</span>
+          <span class="tag">secret</span>
+          <span class="tag">is_null_or_empty</span>
+          <span class="tag">liquidcontains</span>
+          <span class="tag">datatype</span>
+          <span class="tag">convert_to_number</span>
+          <span class="tag">string</span>
+          <span class="tag">is_loop</span>
+          <span class="tag">clear_nulls</span>
+          <span class="tag">create_object</span>
+          <span class="tag">create_list</span>
+          <span class="tag">add_to_list</span>
+          <span class="tag">remove_from_list</span>
+          <span class="tag">log</span>
+          <span class="tag">remove_property</span>
+          <span class="tag">add_property</span>
+          <span class="tag">set_property</span>
+          <span class="tag">coalesce</span>
+          <span class="tag">format_date_time</span>
+        </div>
+
+        <hr class="divider">
+
+        <h2 id="operators">Operators</h2>
+
+        <h3>Comparison Operators</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Operator</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>==</code></td><td>Equal (asymmetric for collections)</td><td><code>{% if a == b %}</code></td></tr>
+              <tr><td><code>!=</code></td><td>Not equal</td><td><code>{% if a != b %}</code></td></tr>
+              <tr><td><code>&gt;</code></td><td>Greater than</td><td><code>{% if a > b %}</code></td></tr>
+              <tr><td><code>&lt;</code></td><td>Less than</td><td><code>{% if a < b %}</code></td></tr>
+              <tr><td><code>&gt;=</code></td><td>Greater or equal</td><td><code>{% if a >= b %}</code></td></tr>
+              <tr><td><code>&lt;=</code></td><td>Less or equal</td><td><code>{% if a <= b %}</code></td></tr>
+              <tr><td><code>contains</code></td><td>Substring/array membership</td><td><code>{% if str contains 'x' %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Logical Operators</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Operator</th><th>Description</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>and</code></td><td>Logical AND</td><td>Right-to-left fold, short-circuits</td></tr>
+              <tr><td><code>or</code></td><td>Logical OR</td><td>Right-to-left fold, short-circuits</td></tr>
+              <tr><td><code>not</code></td><td>Logical NOT</td><td>Unary</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-warning">
+          <div class="callout-icon">⚠️</div>
+          <div class="callout-content">
+            <p><strong>Important:</strong> Liquid does not have traditional operator precedence. <code>and</code> and <code>or</code> evaluate right-to-left. Use <code>{% if %}</code> nesting for complex conditions, or enable <code>allow_parentheses</code> for explicit grouping.</p>
+          </div>
+        </div>
+
+        <h3>Literals</h3>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Literal</th><th>Description</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>nil</code></td><td>Null value</td><td><code>{% assign x = nil %}</code></td></tr>
+              <tr><td><code>true</code> / <code>false</code></td><td>Booleans</td><td><code>{% assign x = true %}</code></td></tr>
+              <tr><td><code>empty</code></td><td>Empty value</td><td><code>{% if x == empty %}</code></td></tr>
+              <tr><td><code>blank</code></td><td>Blank value</td><td><code>{% if x == blank %}</code></td></tr>
+              <tr><td><code>""</code> / <code>''</code></td><td>Strings</td><td><code>{{ "hello" }}</code></td></tr>
+              <tr><td><code>123</code></td><td>Integers</td><td><code>{{ 42 }}</code></td></tr>
+              <tr><td><code>1.5</code></td><td>Decimals</td><td><code>{{ 3.14 }}</code></td></tr>
+              <tr><td><code>(1..5)</code></td><td>Inclusive range</td><td><code>{% for i in (1..5) %}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="truthiness">Truthiness</h2>
+        <div class="callout callout-info">
+          <div class="callout-icon">💡</div>
+          <div class="callout-content">
+            <p>In Liquid (and Fluid-rs), <strong>only <code>nil</code>, <code>undefined</code>, and <code>false</code> are falsy</strong>. Everything else — including <code>0</code>, <code>""</code>, <code>empty</code>, and <code>blank</code> — is truthy.</p>
+          </div>
+        </div>
+        <pre><code class="language-liquid">{% if 0 %}yes{% endif %}       ← renders "yes"
+{% if "" %}yes{% endif %}      ← renders "yes"
+{% if empty %}yes{% endif %}   ← renders "yes"
+{% if blank %}yes{% endif %}   ← renders "yes"
+{% if nil %}yes{% endif %}     ← renders nothing
+{% if false %}yes{% endif %}   ← renders nothing</code></pre>
+
+        <nav class="page-nav">
+          <a href="getting-started.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← Getting Started</span>
+          </a>
+          <a href="api-reference.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">API Reference →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

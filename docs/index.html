@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fluid-rs Documentation — Liquid Template Engine for Rust</title>
+  <meta name="description" content="Complete documentation for Fluid-rs, the behaviorally-accurate Rust port of the Fluid .NET Liquid template engine.">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo">
+      <span class="logo-icon">💧</span>
+      <span>Fluid-rs</span>
+      <span class="version-badge">v1.0</span>
+    </a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+      <a href="https://crates.io/crates/fluid-rs">crates.io</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="language-reference.html#tags"><span class="nav-icon">🏷️</span> Tags</a></li>
+          <li><a href="language-reference.html#filters"><span class="nav-icon">🔧</span> Filters</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Resources</div>
+        <ul class="sidebar-nav">
+          <li><a href="https://github.com/jcardoso13/Fluid-rs"><span class="nav-icon">⭐</span> GitHub</a></li>
+          <li><a href="https://crates.io/crates/fluid-rs"><span class="nav-icon">📦</span> crates.io</a></li>
+          <li><a href="https://docs.rs/fluid-rs"><span class="nav-icon">📖</span> docs.rs</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <section class="hero">
+          <div class="hero-icon">💧</div>
+          <h1>Fluid-rs</h1>
+          <p class="lead">The Liquid Template Language for Rust — with .NET Fluid v3.0.1 behavioral parity. Production-grade, quirk-preserving, and blazingly fast.</p>
+          <div class="hero-badges">
+            <span class="badge badge-primary">v1.0.0</span>
+            <span class="badge badge-accent">MIT License</span>
+            <span class="badge badge-success">126+ Parity Tests</span>
+            <span class="badge badge-outline">Rust 1.70+</span>
+          </div>
+          <div class="hero-actions">
+            <a href="getting-started.html" class="btn btn-primary">Get Started →</a>
+            <a href="language-reference.html" class="btn btn-secondary">Language Reference</a>
+            <a href="https://github.com/jcardoso13/Fluid-rs" class="btn btn-secondary">★ Star on GitHub</a>
+          </div>
+        </section>
+
+        <hr class="divider">
+
+        <h2>Why Fluid-rs?</h2>
+        <p class="lead">Liquid powers Shopify themes, Jekyll, and countless CMS platforms. If you're building in Rust, you shouldn't choose between correctness and performance. Fluid-rs gives you both.</p>
+
+        <div class="feature-grid">
+          <div class="feature-item">
+            <div class="feature-icon">🎯</div>
+            <div class="feature-content">
+              <h4>Behavioral Parity</h4>
+              <p>Meticulous port of Fluid v3.0.1 — preserving not just the spec, but the quirks that production templates depend on.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">⚡</div>
+            <div class="feature-content">
+              <h4>Zero Unsafe</h4>
+              <p>Pure safe Rust with no unsafe blocks. Memory-safe template rendering for production workloads.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">🔢</div>
+            <div class="feature-content">
+              <h4>BigNumber Support</h4>
+              <p>Arbitrary precision integers and Ruby-compatible decimal formatting. No overflow, no surprises.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">🧪</div>
+            <div class="feature-content">
+              <h4>126+ Golden Tests</h4>
+              <p>Validated against the actual .NET Fluid implementation. When they disagree, the test fails.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">🎛️</div>
+            <div class="feature-content">
+              <h4>Opt-In Suites</h4>
+              <p>Fluid v3 macros, Shopify money filters, color manipulation, and CloudLiquid DataFilters.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">📦</div>
+            <div class="feature-content">
+              <h4>JSON Native</h4>
+              <p>First-class serde_json integration. Turn any JSON into Liquid values with one call.</p>
+            </div>
+          </div>
+        </div>
+
+        <h2>Quick Example</h2>
+        <pre><code class="language-rust">use fluid_rs::{Template, TemplateContext, TemplateOptions, Value};
+
+let template = Template::parse("Hello {{ name | capitalize }}!").unwrap();
+let options = TemplateOptions::default();
+let mut context = TemplateContext::new(&options);
+context.set("name", Value::str("world"));
+
+assert_eq!(template.render(&mut context).unwrap(), "Hello World!");</code></pre>
+
+        <h2>Documentation</h2>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-icon">🚀</div>
+            <h3>Getting Started</h3>
+            <p>Installation, your first template, JSON interop, and template loading.</p>
+            <a href="getting-started.html">Read more →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">📚</div>
+            <h3>Language Reference</h3>
+            <p>Complete reference for all tags, filters, and language semantics.</p>
+            <a href="language-reference.html">Read more →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">🔌</div>
+            <h3>API Reference</h3>
+            <p>Rust API documentation — Template, Context, Values, Options, and more.</p>
+            <a href="api-reference.html">Read more →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">🏗️</div>
+            <h3>Architecture</h3>
+            <p>Deep-dive into the parser, renderer, value model, and module layout.</p>
+            <a href="architecture.html">Read more →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">🎯</div>
+            <h3>Parity & Fidelity</h3>
+            <p>Detailed behavioral parity notes — truthiness, equality, numbers, whitespace.</p>
+            <a href="parity.html">Read more →</a>
+          </div>
+          <div class="card">
+            <div class="card-icon">📦</div>
+            <h3>Examples</h3>
+            <p>Cookbook of common patterns — loops, conditionals, includes, macros, and more.</p>
+            <a href="examples.html">Read more →</a>
+          </div>
+        </div>
+
+        <h2>Part of the Ecosystem</h2>
+        <p>Fluid-rs is the engine powering a family of Liquid tools in the opencodelab workspace:</p>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr><th>Project</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><a href="https://github.com/jcardoso13/LiquidGUI">LiquidGUI</a></td><td>GPU-accelerated desktop workbench for Liquid templates</td></tr>
+              <tr><td><a href="https://github.com/jcardoso13/LiquidConsole-rs">LiquidConsole</a></td><td>CLI for exercising and diffing Liquid implementations</td></tr>
+              <tr><td><a href="https://github.com/jcardoso13/RustCloudLiquid">RustCloudLiquid</a></td><td>JSON/CSV/XML → Liquid transform service</td></tr>
+              <tr><td><a href="https://github.com/jcardoso13/logicforge">LogicForge</a></td><td>Workflow engine with Liquid template activity</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-info">
+          <div class="callout-icon">💡</div>
+          <div class="callout-content">
+            <p><strong>New to Liquid?</strong> Check out the <a href="https://shopify.github.io/liquid/">official Liquid documentation</a> first, then come back here for the Fluid-rs specific behavior and Rust API.</p>
+          </div>
+        </div>
+
+        <nav class="page-nav">
+          <span></span>
+          <a href="getting-started.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">Getting Started →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a> · Built with 💙 in Rust</p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

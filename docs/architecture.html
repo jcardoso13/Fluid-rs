@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Architecture — Fluid-rs Documentation</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+  <header class="docs-header">
+    <button class="mobile-menu-toggle" aria-label="Toggle menu">☰</button>
+    <a href="index.html" class="logo"><span class="logo-icon">💧</span><span>Fluid-rs</span><span class="version-badge">v1.0</span></a>
+    <div class="header-spacer"></div>
+    <nav class="header-links">
+      <a href="getting-started.html">Getting Started</a>
+      <a href="language-reference.html">Language</a>
+      <a href="api-reference.html">API</a>
+      <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a>
+    </nav>
+    <button class="theme-toggle" aria-label="Toggle theme">☀️</button>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Introduction</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html"><span class="nav-icon">🏠</span> Overview</a></li>
+          <li><a href="getting-started.html"><span class="nav-icon">🚀</span> Getting Started</a></li>
+          <li><a href="examples.html"><span class="nav-icon">📦</span> Examples</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Language</div>
+        <ul class="sidebar-nav">
+          <li><a href="language-reference.html"><span class="nav-icon">📚</span> Language Reference</a></li>
+          <li><a href="parity.html"><span class="nav-icon">🎯</span> Parity & Fidelity</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Development</div>
+        <ul class="sidebar-nav">
+          <li><a href="api-reference.html"><span class="nav-icon">🔌</span> API Reference</a></li>
+          <li><a href="architecture.html"><span class="nav-icon">🏗️</span> Architecture</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-content">
+        <h1>Architecture</h1>
+        <p class="lead">Deep-dive into how Fluid-rs works under the hood — the parser, renderer, value model, and module organization.</p>
+
+        <h2>Overview</h2>
+        <p>Fluid-rs is a meticulous port of the .NET Fluid engine, organized into layers that mirror the original C# architecture while embracing Rust idioms.</p>
+
+        <div class="mermaid">
+flowchart TB
+    subgraph Input["Template Source"]
+        T["{{ user.name }}<br/>{% for item in items %}"]
+    end
+
+    subgraph Parser["parser.rs — 2,360 lines"]
+        LEX["Lexer<br/>tokens + spans"]
+        PARSE["Recursive Descent<br/>MaxRecursionDepth=200"]
+        AST["AST Nodes<br/>Statement · Expression"]
+        LEX --> PARSE --> AST
+    end
+
+    subgraph Render["render.rs — 1,475 lines"]
+        EVAL["Expression Eval"]
+        STMT["Statement Exec"]
+        COMP["Completion<br/>& Interrupt"]
+        EVAL --- STMT --- COMP
+    end
+
+    subgraph Values["value.rs — 1,094 lines"]
+        V["Value enum"]
+        TRUTH["Truthiness"]
+        COERCE["Coercion"]
+        EQ["Equality/Ordering"]
+        V --- TRUTH --- COERCE --- EQ
+    end
+
+    subgraph Context["context.rs — 545 lines"]
+        OPTS["TemplateOptions"]
+        CTX["TemplateContext"]
+        SCOPE["Scope chain"]
+        LOADER["TemplateLoader"]
+    end
+
+    subgraph Filters["filters/ — 4,200+ lines"]
+        STR["string.rs"]
+        ARR["array.rs"]
+        NUM["number.rs"]
+        DATE["date.rs"]
+        MISC["misc.rs"]
+    end
+
+    T --> LEX
+    AST --> EVAL
+    EVAL --> V
+    STMT --> CTX
+    EVAL --> Filters
+    CTX --> SCOPE
+    CTX --> LOADER
+        </div>
+
+        <h2>Module Layout</h2>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Module</th><th>Lines</th><th>Role</th></tr></thead>
+            <tbody>
+              <tr><td><code>parser</code></td><td>2,360</td><td>Recursive-descent port of <code>FluidParser.cs</code> with recursion guard</td></tr>
+              <tr><td><code>render</code></td><td>1,475</td><td>Statement/expression evaluation, <code>Completion</code> & interrupt propagation</td></tr>
+              <tr><td><code>value</code></td><td>1,094</td><td><code>Value</code> model: truthiness, coercion, equality, ordering, <code>Range</code>, <code>SelfRef</code></td></tr>
+              <tr><td><code>bigint</code></td><td>805</td><td>Unbounded <code>BigInt</code>/<code>BigNumber</code> arithmetic, Ruby <code>size</code>, float formatting</td></tr>
+              <tr><td><code>unicode</code></td><td>788</td><td><code>LiquidWhiteSpace</code>, Ruby integer parsing, Unicode casing helpers</td></tr>
+              <tr><td><code>context</code></td><td>545</td><td><code>TemplateOptions</code>, <code>TemplateContext</code>, scopes, loaders, time zones</td></tr>
+              <tr><td><code>number</code></td><td>448</td><td><code>decimal</code> numbers with Fluid v3/Ruby formatting & rounding</td></tr>
+              <tr><td><code>ast</code></td><td>245</td><td>Statement/expression nodes mirroring <code>Fluid/Ast/*</code></td></tr>
+              <tr><td><code>filters/</code></td><td>~4,200</td><td>String, array, number, date, misc + opt-in money/color/random</td></tr>
+              <tr><td><code>filters/extra_filters/</code></td><td>~1,450</td><td>CloudLiquid's <code>DataFilters</code> — 22 data-manipulation filters</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Parsing Pipeline</h2>
+        <div class="mermaid">
+flowchart LR
+    SRC["Template Source"] --> LEX
+    subgraph LEX["Lexer"]
+        direction TB
+        T1["Text spans"]
+        T2["Output {{ }}"]
+        T3["Tag {% %}"]
+        T4["Whitespace control"]
+    end
+    LEX --> PARSE
+    subgraph PARSE["Parser (recursive descent)"]
+        direction TB
+        P1["Parse statements"]
+        P2["Parse expressions"]
+        P3["Build AST"]
+        P1 --> P2 --> P3
+    end
+    PARSE --> AST["AST Nodes"]
+    AST --> RENDER["Renderer"]
+        </div>
+
+        <h3>Parser Options</h3>
+        <p>The parser behavior is controlled by <code>ParserOptions</code>, matching <code>FluidParserOptions</code> defaults:</p>
+        <pre><code class="language-rust">pub struct ParserOptions {
+    pub allow_liquid_tag: bool,              // default: false
+    pub allow_parentheses: bool,             // default: false
+    pub allow_functions: bool,               // default: false
+    pub allow_trailing_question_mark: bool,  // default: false
+    pub allow_string_escape_sequences: bool, // default: false
+    pub max_parser_recursion_depth: usize,   // default: 200
+    pub custom_blocks: Vec<String>,          // custom identifier blocks
+}</code></pre>
+
+        <h2>Value Model</h2>
+        <p>The <code>Value</code> enum is the heart of the runtime. It mirrors Fluid v3's <code>FluidValues</code> type enum with Rust-appropriate representations.</p>
+
+        <div class="mermaid">
+classDiagram
+    class Value {
+        <<enumeration>>
+        Nil
+        Bool
+        Int
+        BigInt
+        Float
+        Decimal
+        BigNumber
+        String
+        Array
+        Dict
+        Range
+        Date
+        SelfRef
+        Function
+    }
+    class StrValue {
+        +Arc~str~ text
+        +bool encode
+        +Option~Arc~[u8]~~ raw_bytes
+    }
+    class Dict {
+        +Vec~(String, Value)~ entries
+        +get(key) case-insensitive
+    }
+    class RangeData {
+        +BigNumber from
+        +BigNumber to
+    }
+    Value --> StrValue
+    Value --> Dict
+    Value --> RangeData
+        </div>
+
+        <h3>Truthiness Rules</h3>
+        <div class="callout callout-info">
+          <div class="callout-icon">💡</div>
+          <div class="callout-content">
+            <p>Only <code>Nil</code>, <code>Undefined</code>, and <code>Bool(false)</code> are falsy. Everything else — including <code>0</code>, <code>""</code>, empty arrays, and empty dicts — is truthy.</p>
+          </div>
+        </div>
+
+        <h3>Number Tower</h3>
+        <p>Fluid-rs implements a numeric tower matching Fluid v3 / Ruby semantics:</p>
+        <div class="mermaid">
+flowchart BT
+    INT["Int (i64)"] -->|overflow| BIG["BigInt (arbitrary)"]
+    FLOAT["Float (f64)"] -->|precision| DEC["Decimal (rust_decimal)"]
+    DEC -->|overflow| BIGNUM["BigNumber (arbitrary)"]
+    INT -->|mixed ops| DEC
+    BIG -->|mixed ops| BIGNUM
+        </div>
+
+        <h2>Rendering Pipeline</h2>
+        <div class="mermaid">
+sequenceDiagram
+    participant T as Template
+    participant R as Renderer
+    participant C as Context
+    participant V as Value
+    participant F as Filters
+
+    T->>R: render(context)
+    loop for each AST node
+        R->>R: evaluate statement
+        alt Output statement {{ }}
+            R->>V: resolve variable
+            R->>F: apply filters
+            F-->>R: filtered value
+            R->>R: encode & write
+        else Tag statement {% %}
+            R->>C: modify scope
+            R->>R: execute block
+        end
+    end
+    R-->>T: output string
+        </div>
+
+        <h2>Scope & Context Model</h2>
+        <p>Template contexts maintain a scope chain for variable resolution:</p>
+        <div class="mermaid">
+flowchart BT
+    subgraph Global["Global Scope"]
+        G["data, now, template"]
+    end
+    subgraph Render["Render Scope (isolated)"]
+        R["local variables"]
+    end
+    subgraph Include["Include Scope (shared)"]
+        I["inherits parent"]
+    end
+    subgraph Loop["For Loop Scope"]
+        L["item, forloop"]
+    end
+    subgraph Capture["Capture Scope"]
+        CAP["captured variable"]
+    end
+
+    Global --> Include
+    Global --> Render
+    Include --> Loop
+    Loop --> Capture
+        </div>
+
+        <h2>Extension Points</h2>
+
+        <h3>Custom Filters</h3>
+        <pre><code class="language-rust">options.filters.register("my_filter", |input, args, ctx| {
+    Ok(Value::str(input.to_value_string().to_uppercase()))
+});</code></pre>
+
+        <h3>Custom Blocks</h3>
+        <pre><code class="language-rust">options.parser_options.custom_blocks.push("my_block".to_string());
+// Now {% my_block %}...{% endmy_block %} parses</code></pre>
+
+        <h3>Custom Template Loader</h3>
+        <pre><code class="language-rust">impl TemplateLoader for MyLoader {
+    fn load(&self, name: &str, opts: &ParserOptions) -> Result<Option<Template>> {
+        // Load from anywhere
+    }
+}</code></pre>
+
+        <h2>Testing Architecture</h2>
+        <p>Fluid-rs uses golden-file testing against the .NET oracle:</p>
+        <div class="mermaid">
+flowchart LR
+    subgraph Oracle["Oracle (.NET)"]
+        NET["Fluid v3.0.1"]
+        GEN["gen_expected.sh"]
+        NET --> GEN
+    end
+    subgraph Golden["Golden Files"]
+        G1["001-output.liquid"]
+        G2["001-output.expected"]
+        G3["...126 cases"]
+    end
+    subgraph Test["Parity Tests"]
+        RUN["parity.rs"]
+        COMPARE["compare output"]
+        RUN --> COMPARE
+    end
+    GEN -->|generates| Golden
+    Golden -->|validates| Test
+        </div>
+
+        <nav class="page-nav">
+          <a href="api-reference.html">
+            <span class="nav-label">Previous</span>
+            <span class="nav-title">← API Reference</span>
+          </a>
+          <a href="parity.html" class="next">
+            <span class="nav-label">Next</span>
+            <span class="nav-title">Parity & Fidelity →</span>
+          </a>
+        </nav>
+
+        <footer class="docs-footer">
+          <p>Fluid-rs · MIT License · <a href="https://github.com/jcardoso13/Fluid-rs">GitHub</a></p>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/main.js"></script>
+</body>
+</html>
