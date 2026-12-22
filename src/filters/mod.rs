@@ -2,8 +2,10 @@
 
 use crate::context::TemplateContext;
 use crate::error::{LiquidError, Result};
+use crate::output::{Encoder, Output};
 use crate::value::Value;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub mod array;
 pub mod color;
@@ -13,6 +15,174 @@ pub mod misc;
 pub mod money;
 pub mod number;
 pub mod string;
+
+/// Built-in standard filters that can be resolved at parse time and dispatched
+/// without a `HashMap` lookup or hashing on every render invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BuiltinFilter {
+    // String filters
+    Append = 0,
+    Capitalize = 1,
+    Downcase = 2,
+    Upcase = 3,
+    Lstrip = 4,
+    Rstrip = 5,
+    Strip = 6,
+    Squish = 7,
+    NewlineToBr = 8,
+    Prepend = 9,
+    Remove = 10,
+    RemoveFirst = 11,
+    RemoveLast = 12,
+    Replace = 13,
+    ReplaceFirst = 14,
+    ReplaceLast = 15,
+    Slice = 16,
+    Split = 17,
+    StripNewlines = 18,
+    Truncate = 19,
+    Truncatewords = 20,
+    // Number filters
+    Abs = 21,
+    AtLeast = 22,
+    AtMost = 23,
+    Ceil = 24,
+    Floor = 25,
+    Plus = 26,
+    Minus = 27,
+    Times = 28,
+    DividedBy = 29,
+    Modulo = 30,
+    Round = 31,
+}
+
+impl BuiltinFilter {
+    #[inline]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "append" => Some(Self::Append),
+            "capitalize" => Some(Self::Capitalize),
+            "downcase" => Some(Self::Downcase),
+            "upcase" => Some(Self::Upcase),
+            "lstrip" => Some(Self::Lstrip),
+            "rstrip" => Some(Self::Rstrip),
+            "strip" => Some(Self::Strip),
+            "squish" => Some(Self::Squish),
+            "newline_to_br" => Some(Self::NewlineToBr),
+            "prepend" => Some(Self::Prepend),
+            "remove" => Some(Self::Remove),
+            "remove_first" => Some(Self::RemoveFirst),
+            "remove_last" => Some(Self::RemoveLast),
+            "replace" => Some(Self::Replace),
+            "replace_first" => Some(Self::ReplaceFirst),
+            "replace_last" => Some(Self::ReplaceLast),
+            "slice" => Some(Self::Slice),
+            "split" => Some(Self::Split),
+            "strip_newlines" => Some(Self::StripNewlines),
+            "truncate" => Some(Self::Truncate),
+            "truncatewords" => Some(Self::Truncatewords),
+            "abs" => Some(Self::Abs),
+            "at_least" => Some(Self::AtLeast),
+            "at_most" => Some(Self::AtMost),
+            "ceil" => Some(Self::Ceil),
+            "floor" => Some(Self::Floor),
+            "plus" => Some(Self::Plus),
+            "minus" => Some(Self::Minus),
+            "times" => Some(Self::Times),
+            "divided_by" => Some(Self::DividedBy),
+            "modulo" => Some(Self::Modulo),
+            "round" => Some(Self::Round),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn bit(self) -> u64 {
+        1u64 << (self as u32)
+    }
+
+    /// Dispatches the built-in filter directly without HashMap lookup.
+    #[inline]
+    pub fn apply(
+        self,
+        input: &Value,
+        args: &FilterArgs,
+        ctx: &mut TemplateContext,
+    ) -> Result<Value> {
+        match self {
+            Self::Append => string::filter_append(input, args, ctx),
+            Self::Capitalize => string::filter_capitalize(input, args, ctx),
+            Self::Downcase => string::filter_downcase(input, args, ctx),
+            Self::Upcase => string::filter_upcase(input, args, ctx),
+            Self::Lstrip => string::filter_lstrip(input, args, ctx),
+            Self::Rstrip => string::filter_rstrip(input, args, ctx),
+            Self::Strip => string::filter_strip(input, args, ctx),
+            Self::Squish => string::filter_squish(input, args, ctx),
+            Self::NewlineToBr => string::filter_newline_to_br(input, args, ctx),
+            Self::Prepend => string::filter_prepend(input, args, ctx),
+            Self::Remove => string::filter_remove(input, args, ctx),
+            Self::RemoveFirst => string::filter_remove_first(input, args, ctx),
+            Self::RemoveLast => string::filter_remove_last(input, args, ctx),
+            Self::Replace => string::filter_replace(input, args, ctx),
+            Self::ReplaceFirst => string::filter_replace_first(input, args, ctx),
+            Self::ReplaceLast => string::filter_replace_last(input, args, ctx),
+            Self::Slice => string::filter_slice(input, args, ctx),
+            Self::Split => string::filter_split(input, args, ctx),
+            Self::StripNewlines => string::filter_strip_newlines(input, args, ctx),
+            Self::Truncate => string::filter_truncate(input, args, ctx),
+            Self::Truncatewords => string::filter_truncatewords(input, args, ctx),
+            Self::Abs => number::filter_abs(input, args, ctx),
+            Self::AtLeast => number::filter_at_least(input, args, ctx),
+            Self::AtMost => number::filter_at_most(input, args, ctx),
+            Self::Ceil => number::filter_ceil(input, args, ctx),
+            Self::Floor => number::filter_floor(input, args, ctx),
+            Self::Plus => number::filter_plus(input, args, ctx),
+            Self::Minus => number::filter_minus(input, args, ctx),
+            Self::Times => number::filter_times(input, args, ctx),
+            Self::DividedBy => number::filter_divided_by(input, args, ctx),
+            Self::Modulo => number::filter_modulo(input, args, ctx),
+            Self::Round => number::filter_round(input, args, ctx),
+        }
+    }
+
+    /// Writes the filter output directly to `output` when a zero-allocation
+    /// streaming fast path is available. Returns `Ok(true)` if written directly,
+    /// or `Ok(false)` if the caller should fall back to `apply` + `write_to_with`.
+    #[inline]
+    pub fn try_write_to<E: Encoder>(
+        self,
+        input: &Value,
+        args: &FilterArgs,
+        ctx: &TemplateContext,
+        output: &mut Output,
+        encoder: &E,
+    ) -> Result<bool> {
+        match self {
+            Self::Truncate => string::truncate_write_to(input, args, ctx, output, encoder),
+            Self::Strip => string::trim_write_to(input, args, true, true, output, encoder),
+            Self::Lstrip => string::trim_write_to(input, args, true, false, output, encoder),
+            Self::Rstrip => string::trim_write_to(input, args, false, true, output, encoder),
+            Self::Append => string::append_write_to(input, args, ctx, output, encoder),
+            Self::Prepend => string::prepend_write_to(input, args, ctx, output, encoder),
+            Self::Replace => string::replace_write_to(input, args, ctx, output, encoder),
+            _ => Ok(false),
+        }
+    }
+}
+
+/// Returns the lazily-initialized process-wide map of standard Liquid filters.
+fn standard_filters() -> &'static HashMap<String, FilterFn> {
+    static STANDARD: OnceLock<HashMap<String, FilterFn>> = OnceLock::new();
+    STANDARD.get_or_init(|| {
+        let mut registry = FilterRegistry::new();
+        array::register(&mut registry);
+        string::register(&mut registry);
+        number::register(&mut registry);
+        misc::register(&mut registry);
+        registry.custom
+    })
+}
 
 /// A filter implementation. Mirrors `FilterDelegate(input, arguments, context)`.
 pub type FilterFn =
@@ -46,6 +216,13 @@ impl FilterArgs {
     /// The value at position `i`, or Nil when out of range.
     pub fn at(&self, i: usize) -> Value {
         self.items.get(i).map(|(_, v)| v.clone()).unwrap_or(Value::Nil)
+    }
+
+    /// Borrows the value at position `i`, or `&Value::Nil` when out of range.
+    #[inline]
+    pub fn at_ref(&self, i: usize) -> &Value {
+        static NIL: Value = Value::Nil;
+        self.items.get(i).map(|(_, v)| v).unwrap_or(&NIL)
     }
 
     /// Number of positional arguments before the first named argument (`FunctionArguments.PositionalCount`).
@@ -89,45 +266,78 @@ impl FilterArgs {
             .map(|(_, v)| v.clone())
     }
 
+    #[inline]
     pub fn count(&self) -> usize {
         self.items.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 }
 
 pub struct FilterRegistry {
-    filters: HashMap<String, FilterFn>,
+    use_standard: bool,
+    overridden: u64,
+    custom: HashMap<String, FilterFn>,
 }
 
 impl FilterRegistry {
     pub fn new() -> Self {
-        FilterRegistry { filters: HashMap::new() }
+        FilterRegistry {
+            use_standard: false,
+            overridden: 0,
+            custom: HashMap::new(),
+        }
     }
 
     /// The filter set wired up by the `TemplateOptions` constructor:
     /// array + string + number + misc filters.
+    /// Zero-allocation: shares the process-wide standard filter table unless overridden.
     pub fn with_standard_filters() -> Self {
-        let mut registry = FilterRegistry::new();
-        array::register(&mut registry);
-        string::register(&mut registry);
-        number::register(&mut registry);
-        misc::register(&mut registry);
-        registry
+        FilterRegistry {
+            use_standard: true,
+            overridden: 0,
+            custom: HashMap::new(),
+        }
     }
 
     pub fn register<F>(&mut self, name: &str, filter: F)
     where
         F: Fn(&Value, &FilterArgs, &mut TemplateContext) -> Result<Value> + Send + Sync + 'static,
     {
-        self.filters.insert(name.to_string(), Box::new(filter));
+        if let Some(builtin) = BuiltinFilter::from_name(name) {
+            self.overridden |= builtin.bit();
+        }
+        self.custom.insert(name.to_string(), Box::new(filter));
     }
 
     /// Filter names are case-sensitive.
+    #[inline]
     pub fn get(&self, name: &str) -> Option<&FilterFn> {
-        self.filters.get(name)
+        if !self.custom.is_empty() {
+            if let Some(f) = self.custom.get(name) {
+                return Some(f);
+            }
+        }
+        if self.use_standard {
+            standard_filters().get(name)
+        } else {
+            None
+        }
+    }
+
+    /// True if `builtin` is active (standard filters enabled and not overridden by a custom filter).
+    #[inline(always)]
+    pub fn is_builtin_active(&self, builtin: BuiltinFilter) -> bool {
+        self.use_standard && (self.overridden & builtin.bit()) == 0
+    }
+
+    /// True when any built-in filter has been overridden by a custom closure.
+    #[inline(always)]
+    pub fn has_overridden_builtins(&self) -> bool {
+        self.overridden != 0
     }
 }
 
@@ -154,9 +364,10 @@ pub fn arity(name: &str, args: &FilterArgs, min: usize, max: usize) -> Result<()
 }
 
 /// A string result that preserves the input string's `encode` flag.
-pub fn create_string_value(input: &Value, text: String) -> Value {
+#[inline]
+pub fn create_string_value(input: &Value, text: impl AsRef<str>) -> Value {
     match input {
-        Value::Str(s) => Value::Str(crate::value::StrValue::new(text, s.encode)),
+        Value::Str(s) => Value::Str(crate::value::StrValue::new(text, s.encode())),
         _ => Value::str(text),
     }
 }
@@ -176,7 +387,7 @@ pub fn is_defaultable(value: &Value, allow_false: bool) -> bool {
     }
     match value {
         Value::Empty => true,
-        Value::Str(s) => s.text.is_empty(),
+        Value::Str(s) => s.is_empty(),
         Value::Array(items) => items.is_empty(),
         Value::Range(r) => r.is_empty(),
         Value::Dict(d) => d.is_empty(),

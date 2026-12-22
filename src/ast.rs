@@ -76,6 +76,10 @@ pub enum Expression {
         input: Box<Expression>,
         name: String,
         args: Vec<FilterArgument>,
+        /// Resolved built-in filter enum for zero-hash dispatch.
+        builtin: Option<crate::filters::BuiltinFilter>,
+        /// Pre-built `FilterArgs` when all arguments are compile-time literals.
+        cached_args: Option<Arc<crate::filters::FilterArgs>>,
     },
     Binary {
         op: BinOp,
@@ -116,15 +120,56 @@ impl Expression {
     }
 }
 
-#[derive(Debug, Clone)]
+pub const TEXT_STRIP_LEFT: u8 = 1 << 0;
+pub const TEXT_STRIP_RIGHT: u8 = 1 << 1;
+pub const TEXT_PREV_IS_TAG: u8 = 1 << 2;
+pub const TEXT_PREV_IS_OUTPUT: u8 = 1 << 3;
+pub const TEXT_NEXT_IS_TAG: u8 = 1 << 4;
+pub const TEXT_NEXT_IS_OUTPUT: u8 = 1 << 5;
+pub const TEXT_STRIP_ANY: u8 = TEXT_STRIP_LEFT | TEXT_STRIP_RIGHT;
+
+#[derive(Debug, Clone, Copy)]
 pub struct TextSpan {
-    pub text: String,
-    pub strip_left: bool,
-    pub strip_right: bool,
-    pub prev_is_tag: bool,
-    pub prev_is_output: bool,
-    pub next_is_tag: bool,
-    pub next_is_output: bool,
+    pub start: u32,
+    pub end: u32,
+    pub flags: u8,
+}
+
+/// Contiguous template source buffer plus indexed text spans.
+/// Storing spans as byte ranges into one owned copy of the template source
+/// eliminates per-span heap allocations during parsing and improves render
+/// cache locality.
+#[derive(Debug, Clone)]
+pub struct TextTable {
+    source: String,
+    spans: Vec<TextSpan>,
+}
+
+impl TextTable {
+    pub fn new(source: String, spans: Vec<TextSpan>) -> Self {
+        Self { source, spans }
+    }
+
+    #[inline(always)]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    #[inline(always)]
+    pub fn spans(&self) -> &[TextSpan] {
+        &self.spans
+    }
+
+    #[inline(always)]
+    pub fn span(&self, id: TextId) -> &TextSpan {
+        &self.spans[id as usize]
+    }
+
+    #[inline]
+    pub fn text(&self, id: TextId) -> &str {
+        let s = &self.spans[id as usize];
+        &self.source[s.start as usize..s.end as usize]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -154,22 +199,34 @@ pub enum Statement {
     If {
         branches: Vec<IfBranch>,
         else_body: Option<Vec<Statement>>,
+        is_blank: bool,
     },
     Unless {
         branches: Vec<IfBranch>,
         else_body: Option<Vec<Statement>>,
+        is_blank: bool,
     },
     Case {
         expr: Expression,
         blocks: Vec<CaseBlock>,
         /// Whether text between `{% case ... %}` and the first `{% when %}` was blank.
         leading_text_is_blank: bool,
+        is_blank: bool,
     },
     For {
-        name: String,
+        name: Arc<str>,
         source: Expression,
         /// Whitespace-stripped source expression markup for `forloop.name`.
-        source_name: String,
+        source_name: Arc<str>,
+        /// Precomputed `for_continue` key when `source_name` is non-empty.
+        continue_key: Option<Arc<str>>,
+        /// Whether `offset` is the `continue` keyword.
+        offset_is_continue: bool,
+        /// Whether body and else_body contain only blank text / comments / silent tags.
+        is_blank: bool,
+        /// Conservative static analysis: `false` when the loop body cannot observe
+        /// `forloop` or `parentloop`.
+        uses_forloop: bool,
         limit: Option<Expression>,
         offset: Option<Expression>,
         reversed: bool,

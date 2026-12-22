@@ -114,7 +114,7 @@ pub(crate) fn get_property(item: &Value, property: &Value) -> Result<Value> {
             let key = property.to_string_value();
             Ok(map.get(&key).cloned().unwrap_or(Value::Nil))
         }
-        Value::Str(s) => get_string_property(&s.text, property),
+        Value::Str(s) => get_string_property(s.as_str(), property),
         Value::Number(_) | Value::BigNumber(_) => {
             let idx = to_bit_index(property)?;
             item.get_integer_bit(&idx)
@@ -170,7 +170,7 @@ fn get_string_property(value: &str, property: &Value) -> Result<Value> {
     }
     let idx = match property {
         Value::Number(n) => n.to_decimal().trunc().to_i64(),
-        Value::BigNumber(bn) => match bn {
+        Value::BigNumber(bn) => match bn.as_ref() {
             BigNumber::Int(bi) => bi.to_i64(),
             BigNumber::Float(f) => {
                 if f.is_finite() && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
@@ -198,17 +198,20 @@ fn get_string_property(value: &str, property: &Value) -> Result<Value> {
 
 fn get_range_property(item: &Value, range: RangeValue) -> Result<Value> {
     match item {
-        Value::Str(s) => Ok(get_substring(&s.text, range.start, range.end)),
+        Value::Str(s) => Ok(get_substring(s.as_str(), range.start, range.end)),
         Value::Number(n) if n.is_integer() => {
             get_bits_i128(n.to_decimal().to_i128().unwrap_or(0), range.start, range.end)
         }
-        Value::BigNumber(BigNumber::Int(bi)) => {
-            if let Some(v) = bi.to_i64() {
-                get_bits_i128(v as i128, range.start, range.end)
-            } else {
-                Ok(Value::Nil)
+        Value::BigNumber(bn) => match bn.as_ref() {
+            BigNumber::Int(bi) => {
+                if let Some(v) = bi.to_i64() {
+                    get_bits_i128(v as i128, range.start, range.end)
+                } else {
+                    Ok(Value::Nil)
+                }
             }
-        }
+            BigNumber::Float(_) => Ok(Value::Nil),
+        },
         _ => Ok(Value::Nil),
     }
 }
@@ -386,7 +389,7 @@ pub fn register(registry: &mut FilterRegistry) {
                 .next()
                 .map(|(k, v)| Value::array(vec![Value::str(k.clone()), v.clone()]))
                 .unwrap_or(Value::Nil)),
-            Value::Str(s) => Ok(match s.text.chars().next() {
+            Value::Str(s) => Ok(match s.as_str().chars().next() {
                 Some(c) => Value::str(c.to_string()),
                 None => Value::str(""),
             }),
@@ -399,7 +402,7 @@ pub fn register(registry: &mut FilterRegistry) {
         match input {
             Value::Range(r) => Ok(Value::int(r.end)),
             Value::Array(items) => Ok(items.last().cloned().unwrap_or(Value::Nil)),
-            Value::Str(s) => Ok(match s.text.chars().last() {
+            Value::Str(s) => Ok(match s.as_str().chars().last() {
                 Some(c) => Value::str(c.to_string()),
                 None => Value::str(""),
             }),
@@ -474,16 +477,19 @@ pub fn register(registry: &mut FilterRegistry) {
             return Ok(Value::array(items));
         }
         if let Value::Str(s) = input {
-            if s.text.is_empty() {
+            if s.is_empty() {
                 return Ok(Value::str(""));
             }
-            let count = s.text.chars().count();
+            let text = s.as_str();
+            let count = text.chars().count();
             ctx.ensure_collection_size(count)?;
-            let chars: Vec<Value> = s
-                .text
+            let chars: Vec<Value> = text
                 .chars()
                 .rev()
-                .map(|c| Value::str(c.to_string()))
+                .map(|c| {
+                    let mut buf = [0u8; 4];
+                    Value::str(c.encode_utf8(&mut buf))
+                })
                 .collect();
             return Ok(Value::array(chars));
         }
@@ -500,7 +506,7 @@ pub fn register(registry: &mut FilterRegistry) {
             Value::SelfRef(_) => Ok(Value::int(0)),
             Value::Range(r) => Ok(Value::int(r.len() as i64)),
             Value::Array(items) => Ok(Value::int(items.len() as i64)),
-            Value::Str(s) => Ok(Value::int(s.text.chars().count() as i64)),
+            Value::Str(s) => Ok(Value::int(s.as_str().chars().count() as i64)),
             _ => {
                 let sz = input.get_member("size");
                 Ok(if sz.is_nil() { Value::int(0) } else { sz })
@@ -796,7 +802,7 @@ fn compare_sort_values(
 fn date_utc(v: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
     match v {
         Value::Date(dt) => Some(dt.with_timezone(&chrono::Utc)),
-        Value::DateZoned(dt, _) => Some(dt.with_timezone(&chrono::Utc)),
+        Value::DateZoned(dz) => Some(dz.0.with_timezone(&chrono::Utc)),
         _ => None,
     }
 }

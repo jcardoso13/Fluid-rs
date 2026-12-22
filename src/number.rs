@@ -9,24 +9,53 @@
 use rust_decimal::prelude::*;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-/// Format an i128 to a stack buffer without heap allocation.
-/// Returns the formatted string as a slice of the buffer.
-/// Uses digit-by-digit extraction which is faster than core::fmt for i128.
-fn format_i128_stack<'a>(value: i128, buf: &'a mut [u8; 40]) -> &'a str {
-    if value == 0 {
-        buf[0] = b'0';
-        return unsafe { std::str::from_utf8_unchecked(&buf[..1]) };
+/// Pre-formatted strings for small non-negative integers 0..256.
+/// Mirrors Fluid .NET's `NumberValue.IntToString` lookup table.
+static SMALL_INTS: [&str; 256] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+    "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47",
+    "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63",
+    "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79",
+    "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95",
+    "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111",
+    "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127",
+    "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143",
+    "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155", "156", "157", "158", "159",
+    "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175",
+    "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "186", "187", "188", "189", "190", "191",
+    "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207",
+    "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223",
+    "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239",
+    "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255",
+];
+
+/// Format an i128 to a stack buffer without heap allocation or unsafe code.
+/// Uses u64 arithmetic whenever the magnitude fits in u64 (avoiding slow u128 division).
+#[inline]
+fn format_i128_stack<'a>(value: i128, buf: &'a mut [u8; 48]) -> &'a str {
+    if (0..256).contains(&value) {
+        return SMALL_INTS[value as usize];
     }
 
     let neg = value < 0;
-    let mut n = value.unsigned_abs();
+    let abs = value.unsigned_abs();
     let mut pos = buf.len();
 
-    // Extract digits from least significant to most.
-    while n > 0 {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
+    if abs <= u64::MAX as u128 {
+        let mut n = abs as u64;
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    } else {
+        let mut n = abs;
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
     }
 
     if neg {
@@ -34,7 +63,59 @@ fn format_i128_stack<'a>(value: i128, buf: &'a mut [u8; 40]) -> &'a str {
         buf[pos] = b'-';
     }
 
-    unsafe { std::str::from_utf8_unchecked(&buf[pos..]) }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("")
+}
+
+/// Format a non-scientific `Decimal` (scale > 0, `v == 0 || |v| >= 0.0001`) into a stack buffer.
+/// Mirrors Fluid v3 formatting: strips trailing fractional zeros while keeping at least `.0`.
+#[inline]
+fn format_decimal_stack<'a>(value: Decimal, buf: &'a mut [u8; 48]) -> &'a str {
+    let scale = value.scale() as usize;
+    let neg = value.is_sign_negative() && !value.is_zero();
+    let mut n = value.mantissa().unsigned_abs();
+    let mut pos = buf.len();
+
+    let mut wrote_frac = false;
+    for _ in 0..scale {
+        let digit = (n % 10) as u8;
+        n /= 10;
+        if wrote_frac || digit != 0 {
+            pos -= 1;
+            buf[pos] = b'0' + digit;
+            wrote_frac = true;
+        }
+    }
+    if !wrote_frac {
+        pos -= 1;
+        buf[pos] = b'0';
+    }
+    pos -= 1;
+    buf[pos] = b'.';
+
+    if n == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else if n <= u64::MAX as u128 {
+        let mut n64 = n as u64;
+        while n64 > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n64 % 10) as u8;
+            n64 /= 10;
+        }
+    } else {
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+
+    std::str::from_utf8(&buf[pos..]).unwrap_or("")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +189,40 @@ impl Number {
         self.0.to_string()
     }
 
+    /// Returns a static string slice for scale-0 integers in `0..256`.
+    #[inline]
+    pub fn small_int_str(&self) -> Option<&'static str> {
+        if self.scale() == 0 {
+            let m = self.0.mantissa();
+            if (0..256).contains(&m) {
+                return Some(SMALL_INTS[m as usize]);
+            }
+        }
+        None
+    }
+
+    /// Formats the number into a stack buffer when possible (zero heap allocation).
+    /// Returns `Cow::Borrowed` for integers and standard decimals, falling back to
+    /// `Cow::Owned` only for tiny decimals requiring scientific notation (`0 < |v| < 0.0001`).
+    #[inline]
+    pub fn format_into<'a>(&self, buf: &'a mut [u8; 48]) -> std::borrow::Cow<'a, str> {
+        let scale = self.scale();
+        if scale == 0 {
+            let m = self.0.mantissa();
+            if (0..256).contains(&m) {
+                return std::borrow::Cow::Borrowed(SMALL_INTS[m as usize]);
+            }
+            return std::borrow::Cow::Borrowed(format_i128_stack(m, buf));
+        }
+
+        let small_threshold = Decimal::new(1, 4); // 0.0001
+        if !self.0.is_zero() && self.0 > -small_threshold && self.0 < small_threshold {
+            return std::borrow::Cow::Owned(format_small_scientific(self.0));
+        }
+
+        std::borrow::Cow::Borrowed(format_decimal_stack(self.0, buf))
+    }
+
     /// The rendered form of the number (mirrors Fluid v3 `NumberValue.Format`):
     ///
     /// * scale 0 -> integer digits ("7")
@@ -115,60 +230,16 @@ impl Number {
     /// * scale > 0 with zero fractional part -> "F1" ("2.00" -> "2.0")
     /// * otherwise -> trailing zeros stripped ("2.50" -> "2.5")
     pub fn render(&self) -> String {
-        let scale = self.scale();
-        if scale == 0 {
-            if self.0.is_zero() {
-                return "0".to_string();
-            }
-            // Fast path: format mantissa directly as integer, avoiding
-            // Decimal::to_string() overhead. For scale 0, mantissa IS the value.
-            return format!("{}", self.0.mantissa());
-        }
-
-        let small_threshold = Decimal::new(1, 4); // 0.0001
-        if !self.0.is_zero() && self.0 > -small_threshold && self.0 < small_threshold {
-            return format_small_scientific(self.0);
-        }
-
-        let integral = self.0.fract().is_zero();
-        if integral {
-            let neg = self.0.is_sign_negative() && !self.0.is_zero();
-            let digits = self.0.abs().trunc().to_string();
-            return format!("{}{}.0", if neg { "-" } else { "" }, digits);
-        }
-
-        // Non-whole decimal with |v| >= 0.0001: strip trailing zeros after decimal point.
-        let s = self.0.to_string();
-        if let Some((int_part, frac_part)) = s.split_once('.') {
-            let trimmed = frac_part.trim_end_matches('0');
-            if trimmed.is_empty() {
-                format!("{}.0", int_part)
-            } else {
-                format!("{}.{}", int_part, trimmed)
-            }
-        } else {
-            s
-        }
+        let mut buf = [0u8; 48];
+        self.format_into(&mut buf).into_owned()
     }
 
     /// Writes the rendered number directly to an output buffer without
     /// intermediate String allocation. Used in the hot render path.
+    #[inline]
     pub fn write_to(&self, output: &mut crate::output::Output) -> crate::error::Result<()> {
-        let scale = self.scale();
-        if scale == 0 {
-            if self.0.is_zero() {
-                return output.write("0");
-            }
-            // Fast path: format mantissa to stack buffer, avoiding core::fmt
-            // and heap allocation. The mantissa for scale=0 IS the integer value.
-            let mut buf = [0u8; 40];
-            let s = format_i128_stack(self.0.mantissa(), &mut buf);
-            return output.write(s);
-        }
-
-        // For non-zero-scale numbers, fall back to the allocating path.
-        // These are less common in benchmarks.
-        let s = self.render();
+        let mut buf = [0u8; 48];
+        let s = self.format_into(&mut buf);
         output.write(&s)
     }
 

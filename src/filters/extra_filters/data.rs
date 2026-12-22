@@ -255,7 +255,7 @@ fn datatype_name(input: &Value) -> String {
         Value::Str(_) => "String",
         Value::Array(_) | Value::Range(_) => "Array",
         Value::Dict(_) => "Dictionary",
-        Value::Date(_) | Value::DateZoned(_, _) => "DateTime",
+        Value::Date(_) | Value::DateZoned(_) => "DateTime",
         Value::ForLoop(_) | Value::TableRowLoop(_) | Value::SelfRef(_) => "Object",
         Value::Function(_) => "Function",
         Value::Binary(left, _) => return datatype_name(left),
@@ -271,13 +271,14 @@ fn convert_to_string(input: &Value) -> String {
         Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
         Value::Number(n) => n.to_string_value(),
         Value::BigNumber(bn) => bn.render(),
-        Value::Str(s) => s.text.to_string(),
+        Value::Str(s) => s.as_str().to_string(),
         // `object[].ToString()` / `Dictionary<,>.ToString()`.
         Value::Array(_) | Value::Range(_) => "System.Object[]".to_string(),
         Value::Dict(_) => {
             "System.Collections.Generic.Dictionary`2[System.String,System.Object]".to_string()
         }
-        Value::Date(dt) | Value::DateZoned(dt, _) => dt.format("%m/%d/%Y %H:%M:%S").to_string(),
+        Value::Date(dt) => dt.format("%m/%d/%Y %H:%M:%S").to_string(),
+        Value::DateZoned(dz) => dz.0.format("%m/%d/%Y %H:%M:%S").to_string(),
         Value::Binary(left, _) => convert_to_string(left),
         // Exotic kinds fall back to their string form (documented).
         Value::ForLoop(_) | Value::TableRowLoop(_) | Value::SelfRef(_) | Value::Function(_) => {

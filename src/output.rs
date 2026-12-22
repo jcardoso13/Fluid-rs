@@ -10,14 +10,38 @@ use std::borrow::Cow;
 
 pub trait Encoder {
     fn encode<'a>(&self, text: &'a str) -> Cow<'a, str>;
+
+    /// Returns `true` when `encode` is guaranteed to return `text` unchanged.
+    #[inline(always)]
+    fn is_identity(&self) -> bool {
+        false
+    }
+}
+
+impl Encoder for &dyn Encoder {
+    #[inline]
+    fn encode<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        (**self).encode(text)
+    }
+
+    #[inline]
+    fn is_identity(&self) -> bool {
+        (**self).is_identity()
+    }
 }
 
 /// No escaping. This is what `template.RenderAsync()` uses.
 pub struct IdentityEncoder;
 
 impl Encoder for IdentityEncoder {
+    #[inline(always)]
     fn encode<'a>(&self, text: &'a str) -> Cow<'a, str> {
         Cow::Borrowed(text)
+    }
+
+    #[inline(always)]
+    fn is_identity(&self) -> bool {
+        true
     }
 }
 
@@ -62,6 +86,7 @@ impl Output {
         Output { buf: String::with_capacity(capacity), max_output_size }
     }
 
+    #[inline]
     pub fn write(&mut self, text: &str) -> Result<()> {
         if !text.is_empty() {
             if self.max_output_size > 0 && self.buf.len() + text.len() > self.max_output_size {
@@ -71,6 +96,23 @@ impl Output {
                 )));
             }
             self.buf.push_str(text);
+        }
+        Ok(())
+    }
+
+    /// Writes two consecutive slices with a single output-size limit check.
+    #[inline]
+    pub fn write_two(&mut self, a: &str, b: &str) -> Result<()> {
+        let total = a.len() + b.len();
+        if total > 0 {
+            if self.max_output_size > 0 && self.buf.len() + total > self.max_output_size {
+                return Err(LiquidError::limit(format!(
+                    "The maximum template output size of {} characters has been reached.",
+                    self.max_output_size
+                )));
+            }
+            self.buf.push_str(a);
+            self.buf.push_str(b);
         }
         Ok(())
     }

@@ -18,219 +18,231 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_DECIMAL_SCALE: i32 = 28;
 
 pub fn register(registry: &mut FilterRegistry) {
-    registry.register("abs", |input, args, _ctx| {
-        arity("abs", args, 0, 0)?;
-        if let Value::BigNumber(bn) = input {
-            return Ok(Value::BigNumber(bn.abs()));
-        }
-        Ok(Value::Number(to_number(input).abs()))
-    });
+    registry.register("abs", filter_abs);
+    registry.register("at_least", filter_at_least);
+    registry.register("at_most", filter_at_most);
+    registry.register("ceil", filter_ceil);
+    registry.register("floor", filter_floor);
+    registry.register("plus", filter_plus);
+    registry.register("minus", filter_minus);
+    registry.register("times", filter_times);
+    registry.register("divided_by", filter_divided_by);
+    registry.register("modulo", filter_modulo);
+    registry.register("round", filter_round);
+}
 
-    registry.register("at_least", |input, args, _ctx| {
-        arity("at_least", args, 1, 1)?;
-        let first = args.at(0);
-        if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
-            let left = as_numeric_value(input);
-            let right = as_numeric_value(&first);
-            return Ok(if cmp_numeric(&left, &right) == Ordering::Less { right } else { left });
-        }
-        let value = to_number(input);
-        let other = to_number(&first);
-        Ok(Value::Number(if value.cmp_value(&other) == Ordering::Less { other } else { value }))
-    });
+pub(crate) fn filter_abs(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("abs", args, 0, 0)?;
+    if let Value::BigNumber(bn) = input {
+        return Ok(Value::BigNumber(Box::new(bn.abs())));
+    }
+    Ok(Value::Number(to_number(input).abs()))
+}
 
-    registry.register("at_most", |input, args, _ctx| {
-        arity("at_most", args, 1, 1)?;
-        let first = args.at(0);
-        if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
-            let left = as_numeric_value(input);
-            let right = as_numeric_value(&first);
-            return Ok(if cmp_numeric(&left, &right) == Ordering::Greater { right } else { left });
-        }
-        let value = to_number(input);
-        let other = to_number(&first);
-        Ok(Value::Number(if value.cmp_value(&other) == Ordering::Greater { other } else { value }))
-    });
+pub(crate) fn filter_at_least(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("at_least", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
+        let left = as_numeric_value(input);
+        let right = as_numeric_value(first);
+        return Ok(if cmp_numeric(&left, &right) == Ordering::Less { right } else { left });
+    }
+    let value = to_number(input);
+    let other = to_number(first);
+    Ok(Value::Number(if value.cmp_value(&other) == Ordering::Less { other } else { value }))
+}
 
-    registry.register("ceil", |input, args, _ctx| {
-        arity("ceil", args, 0, 0)?;
-        if let Value::BigNumber(bn) = input {
-            return big_to_integer(bn);
-        }
-        Ok(Value::Number(to_number(input).ceil()))
-    });
+pub(crate) fn filter_at_most(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("at_most", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
+        let left = as_numeric_value(input);
+        let right = as_numeric_value(first);
+        return Ok(if cmp_numeric(&left, &right) == Ordering::Greater { right } else { left });
+    }
+    let value = to_number(input);
+    let other = to_number(first);
+    Ok(Value::Number(if value.cmp_value(&other) == Ordering::Greater { other } else { value }))
+}
 
-    registry.register("floor", |input, args, _ctx| {
-        arity("floor", args, 0, 0)?;
-        if let Value::BigNumber(bn) = input {
-            return big_to_integer(bn);
-        }
-        Ok(Value::Number(to_number(input).floor()))
-    });
+pub(crate) fn filter_ceil(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("ceil", args, 0, 0)?;
+    if let Value::BigNumber(bn) = input {
+        return big_to_integer(bn);
+    }
+    Ok(Value::Number(to_number(input).ceil()))
+}
 
-    registry.register("plus", |input, args, _ctx| {
-        arity("plus", args, 1, 1)?;
-        let first = args.at(0);
-        if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
-            if let Some(res) = to_number(input).checked_add(to_number(&first)) {
-                return Ok(Value::Number(res));
+pub(crate) fn filter_floor(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("floor", args, 0, 0)?;
+    if let Value::BigNumber(bn) = input {
+        return big_to_integer(bn);
+    }
+    Ok(Value::Number(to_number(input).floor()))
+}
+
+pub(crate) fn filter_plus(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("plus", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
+        if let Some(res) = to_number(input).checked_add(to_number(first)) {
+            return Ok(Value::Number(res));
+        }
+    }
+    compute_big(input, first, |a, b| a.add(b), |a, b| a + b)
+}
+
+pub(crate) fn filter_minus(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("minus", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
+        if let Some(res) = to_number(input).checked_sub(to_number(first)) {
+            return Ok(Value::Number(res));
+        }
+    }
+    compute_big(input, first, |a, b| a.sub(b), |a, b| a - b)
+}
+
+pub(crate) fn filter_times(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("times", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
+        let left = to_number(input);
+        let right = to_number(first);
+        if let Some(mut res) = left.checked_mul(right) {
+            if res.is_zero()
+                && res.scale() == 0
+                && (left.scale() != 0 || right.scale() != 0)
+            {
+                res = res.force_scale_at_least_one();
             }
+            return Ok(Value::Number(res));
         }
-        compute_big(input, &first, |a, b| a.add(b), |a, b| a + b)
-    });
+    }
+    compute_big(input, first, |a, b| a.mul(b), |a, b| a * b)
+}
 
-    registry.register("minus", |input, args, _ctx| {
-        arity("minus", args, 1, 1)?;
-        let first = args.at(0);
-        if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
-            if let Some(res) = to_number(input).checked_sub(to_number(&first)) {
-                return Ok(Value::Number(res));
-            }
-        }
-        compute_big(input, &first, |a, b| a.sub(b), |a, b| a - b)
-    });
+pub(crate) fn filter_divided_by(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("divided_by", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if is_numeric_zero(first) {
+        return Err(LiquidError::runtime("divided by 0"));
+    }
+    if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
+        return compute_big_fallible(
+            input,
+            first,
+            |a, b| a.div_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
+            |a, b| Ok(a / b),
+        );
+    }
+    let dividend = to_number(input);
+    let divisor = to_number(first);
+    if divisor.is_zero() {
+        return Err(LiquidError::runtime("divided by 0"));
+    }
+    match dividend.div_fluid(divisor) {
+        Some(res) => Ok(Value::Number(res)),
+        None => compute_big_fallible(
+            input,
+            first,
+            |a, b| a.div_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
+            |a, b| Ok(a / b),
+        ),
+    }
+}
 
-    registry.register("times", |input, args, _ctx| {
-        arity("times", args, 1, 1)?;
-        let first = args.at(0);
-        if !matches!(input, Value::BigNumber(_)) && !matches!(first, Value::BigNumber(_)) {
-            let left = to_number(input);
-            let right = to_number(&first);
-            if let Some(mut res) = left.checked_mul(right) {
-                if res.is_zero()
-                    && res.scale() == 0
-                    && (left.scale() != 0 || right.scale() != 0)
-                {
-                    res = res.force_scale_at_least_one();
-                }
-                return Ok(Value::Number(res));
-            }
-        }
-        compute_big(input, &first, |a, b| a.mul(b), |a, b| a * b)
-    });
+pub(crate) fn filter_modulo(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("modulo", args, 1, 1)?;
+    let first = args.at_ref(0);
+    if is_numeric_zero(first) {
+        return Err(LiquidError::runtime("divided by 0"));
+    }
+    if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
+        return compute_big_fallible(
+            input,
+            first,
+            |a, b| a.mod_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
+            |a, b| Ok(floor_modulo_f64(a, b)),
+        );
+    }
+    let dividend = to_number(input);
+    let divisor = to_number(first);
+    if divisor.is_zero() {
+        return Err(LiquidError::runtime("divided by 0"));
+    }
+    let Some(mut res) = dividend.rem_fluid(divisor) else {
+        return compute_big_fallible(
+            input,
+            first,
+            |a, b| a.mod_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
+            |a, b| Ok(floor_modulo_f64(a, b)),
+        );
+    };
+    if res.scale() == 0 && (has_decimal_point(first) || has_decimal_point(input)) {
+        res = res.force_scale_at_least_one();
+    }
+    Ok(Value::Number(res))
+}
 
-    registry.register("divided_by", |input, args, _ctx| {
-        arity("divided_by", args, 1, 1)?;
-        let first = args.at(0);
-        if is_numeric_zero(&first) {
-            return Err(LiquidError::runtime("divided by 0"));
-        }
-        if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
-            return compute_big_fallible(
-                input,
-                &first,
-                |a, b| a.div_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
-                |a, b| Ok(a / b),
-            );
-        }
-        let dividend = to_number(input);
-        let divisor = to_number(&first);
-        if divisor.is_zero() {
-            return Err(LiquidError::runtime("divided by 0"));
-        }
-        match dividend.div_fluid(divisor) {
-            Some(res) => Ok(Value::Number(res)),
-            None => compute_big_fallible(
-                input,
-                &first,
-                |a, b| a.div_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
-                |a, b| Ok(a / b),
-            ),
-        }
-    });
-
-    registry.register("modulo", |input, args, _ctx| {
-        arity("modulo", args, 1, 1)?;
-        let first = args.at(0);
-        if is_numeric_zero(&first) {
-            return Err(LiquidError::runtime("divided by 0"));
-        }
-        if matches!(input, Value::BigNumber(_)) || matches!(first, Value::BigNumber(_)) {
-            return compute_big_fallible(
-                input,
-                &first,
-                |a, b| a.mod_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
-                |a, b| Ok(floor_modulo_f64(a, b)),
-            );
-        }
-        let dividend = to_number(input);
-        let divisor = to_number(&first);
-        if divisor.is_zero() {
-            return Err(LiquidError::runtime("divided by 0"));
-        }
-        let Some(mut res) = dividend.rem_fluid(divisor) else {
-            return compute_big_fallible(
-                input,
-                &first,
-                |a, b| a.mod_floor(b).ok_or_else(|| LiquidError::runtime("divided by 0")),
-                |a, b| Ok(floor_modulo_f64(a, b)),
-            );
-        };
-        if res.scale() == 0 && (has_decimal_point(&first) || has_decimal_point(input)) {
-            res = res.force_scale_at_least_one();
-        }
-        Ok(Value::Number(res))
-    });
-
-    registry.register("round", |input, args, _ctx| {
-        arity("round", args, 0, 1)?;
-        let digits = if args.is_empty() {
-            0i32
+pub(crate) fn filter_round(input: &Value, args: &FilterArgs, _ctx: &mut TemplateContext) -> Result<Value> {
+    arity("round", args, 0, 1)?;
+    let digits = if args.is_empty() {
+        0i32
+    } else {
+        let arg = args.at_ref(0);
+        if arg.is_nil() {
+            0
+        } else if let Value::BigNumber(bn) = arg {
+            bn.to_i32_saturated()
         } else {
-            let arg = args.at(0);
-            if arg.is_nil() {
-                0
-            } else if let Value::BigNumber(bn) = &arg {
-                bn.to_i32_saturated()
-            } else {
-                to_int32_saturated(arg.to_number().to_decimal().trunc())
+            to_int32_saturated(arg.to_number().to_decimal().trunc())
+        }
+    };
+
+    if let Value::BigNumber(bn) = input {
+        if digits < 0 {
+            let bi = bn.to_bigint_exact()?;
+            return Ok(round_bigint_to_power_of_ten(&bi, -(digits as i64)));
+        }
+        if bn.is_integral() || digits > 0 {
+            return Ok(Value::BigNumber(bn.clone()));
+        }
+        return big_to_integer(bn);
+    }
+
+    let value = to_number(input).to_decimal();
+    if digits > MAX_DECIMAL_SCALE {
+        return Ok(Value::Number(Number(value.round_dp_with_strategy(
+            MAX_DECIMAL_SCALE as u32,
+            rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+        ))));
+    }
+    if digits < -MAX_DECIMAL_SCALE {
+        return Ok(Value::Number(Number::zero()));
+    }
+
+    if digits < 0 {
+        let exp = (-digits) as u32;
+        let factor = Decimal::from_i128_with_scale(10i128.pow(exp), 0);
+        let scaled = value / factor;
+        let rounded_units = scaled.round_dp_with_strategy(
+            0,
+            rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+        );
+        return match rounded_units.checked_mul(factor) {
+            Some(res) => Ok(Value::Number(Number(res))),
+            None => {
+                let bi = BigInt::from_decimal_trunc(value);
+                Ok(round_bigint_to_power_of_ten(&bi, exp as i64))
             }
         };
+    }
 
-        if let Value::BigNumber(bn) = input {
-            if digits < 0 {
-                let bi = bn.to_bigint_exact()?;
-                return Ok(round_bigint_to_power_of_ten(&bi, -(digits as i64)));
-            }
-            if bn.is_integral() || digits > 0 {
-                return Ok(Value::BigNumber(bn.clone()));
-            }
-            return big_to_integer(bn);
-        }
-
-        let value = to_number(input).to_decimal();
-        if digits > MAX_DECIMAL_SCALE {
-            return Ok(Value::Number(Number(value.round_dp_with_strategy(
-                MAX_DECIMAL_SCALE as u32,
-                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-            ))));
-        }
-        if digits < -MAX_DECIMAL_SCALE {
-            return Ok(Value::Number(Number::zero()));
-        }
-
-        if digits < 0 {
-            let exp = (-digits) as u32;
-            let factor = Decimal::from_i128_with_scale(10i128.pow(exp), 0);
-            let scaled = value / factor;
-            let rounded_units = scaled.round_dp_with_strategy(
-                0,
-                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-            );
-            return match rounded_units.checked_mul(factor) {
-                Some(res) => Ok(Value::Number(Number(res))),
-                None => {
-                    let bi = BigInt::from_decimal_trunc(value);
-                    Ok(round_bigint_to_power_of_ten(&bi, exp as i64))
-                }
-            };
-        }
-
-        Ok(Value::Number(Number(value.round_dp_with_strategy(
-            digits as u32,
-            rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-        ))))
-    });
+    Ok(Value::Number(Number(value.round_dp_with_strategy(
+        digits as u32,
+        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+    ))))
 }
 
 /// Registers the opt-in `random` filter (`NumberFilters.Random`).
@@ -301,8 +313,10 @@ fn cmp_numeric(left: &Value, right: &Value) -> Ordering {
 
 fn try_get_bigint(value: &Value) -> Option<BigInt> {
     match value {
-        Value::BigNumber(BigNumber::Int(bi)) => Some(bi.clone()),
-        Value::BigNumber(BigNumber::Float(_)) => None,
+        Value::BigNumber(bn) => match bn.as_ref() {
+            BigNumber::Int(bi) => Some(bi.clone()),
+            BigNumber::Float(_) => None,
+        },
         _ => {
             let n = value.to_number();
             if n.scale() == 0 {
@@ -323,7 +337,7 @@ fn to_f64_numeric(value: &Value) -> f64 {
 
 fn big_to_integer(bn: &BigNumber) -> Result<Value> {
     if bn.is_integral() {
-        Ok(Value::BigNumber(bn.clone()))
+        Ok(Value::BigNumber(Box::new(bn.clone())))
     } else {
         Ok(BigNumber::into_value_from_bigint(bn.to_bigint_exact()?))
     }

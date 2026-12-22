@@ -1,6 +1,9 @@
 //! Parsed templates and text-span preparation (whitespace control).
 
-use crate::ast::{Statement, TextSpan};
+use crate::ast::{
+    Statement, TextSpan, TextTable, TEXT_NEXT_IS_OUTPUT, TEXT_NEXT_IS_TAG, TEXT_PREV_IS_OUTPUT,
+    TEXT_PREV_IS_TAG, TEXT_STRIP_ANY, TEXT_STRIP_LEFT, TEXT_STRIP_RIGHT,
+};
 use crate::context::{TemplateContext, TemplateOptions};
 use crate::error::Result;
 use crate::output::{Encoder, IdentityEncoder, Output};
@@ -11,7 +14,7 @@ use crate::unicode::is_liquid_trimmed;
 use std::sync::Arc;
 
 pub struct Template {
-    pub(crate) texts: Arc<[TextSpan]>,
+    pub(crate) texts: Arc<TextTable>,
     pub(crate) body: Vec<Statement>,
 }
 
@@ -22,8 +25,16 @@ impl Template {
     }
 
     pub fn parse_with(source: &str, options: ParserOptions) -> Result<Template> {
-        let (texts, body) = Parser::new(source, options).parse_template()?;
-        Ok(Template { texts: Arc::from(texts), body })
+        let (spans, body) = Parser::new(source, options).parse_template()?;
+        let owned_source = if spans.is_empty() {
+            String::new()
+        } else {
+            source.to_owned()
+        };
+        Ok(Template {
+            texts: Arc::new(TextTable::new(owned_source, spans)),
+            body,
+        })
     }
 
     /// Renders the template like `template.RenderAsync(context)` (no encoding).
@@ -32,7 +43,16 @@ impl Template {
         // Fluid C# uses 40KB via WithOutputBufferSize(40 * 1024).
         let capacity = ctx.options.output_buffer_size;
         let mut output = Output::with_capacity(ctx.options.max_output_size, capacity);
-        self.render_to(&mut output, &IdentityEncoder, ctx)?;
+        ctx.enter_render();
+        let res = render::render_statements_with(
+            &self.texts,
+            &self.body,
+            &mut output,
+            &IdentityEncoder,
+            ctx,
+        );
+        ctx.exit_render();
+        res?;
         Ok(output.into_string())
     }
 
@@ -54,7 +74,7 @@ impl Template {
         ctx: &mut TemplateContext,
     ) -> Result<Completion> {
         ctx.enter_render();
-        let res = render::render_statements(&self.texts, &self.body, output, encoder, ctx);
+        let res = render::render_statements_with(&self.texts, &self.body, output, &encoder, ctx);
         ctx.exit_render();
         res
     }
@@ -64,24 +84,43 @@ impl TextSpan {
     /// Applies whitespace control, mirroring Fluid v3 `TextSpanStatement.PrepareBuffer`
     /// using `LiquidWhiteSpace.IsTrimmed`.
     ///
-    /// Returns `Cow::Borrowed` when no trimming is needed (zero allocation).
-    /// Optimized to work with byte indices — all Liquid whitespace is single-byte ASCII.
-    pub fn prepare<'a>(&'a self, options: &TemplateOptions) -> std::borrow::Cow<'a, str> {
-        let strip_left = self.strip_left
-            || (self.prev_is_tag && options.trimming.tag_right)
-            || (self.prev_is_output && options.trimming.output_right);
-        let strip_right = self.strip_right
-            || (self.next_is_tag && options.trimming.tag_left)
-            || (self.next_is_output && options.trimming.output_left);
+    /// Returns a borrowed slice directly with zero allocation.
+    #[inline(always)]
+    pub fn prepare_str<'a>(&self, source: &'a str, options: &TemplateOptions) -> &'a str {
+        self.prepare_str_fast(source, options, options.trimming.is_none())
+    }
 
-        let text = &self.text;
-        if text.is_empty() {
-            return std::borrow::Cow::Borrowed("");
+    #[inline(always)]
+    pub(crate) fn prepare_str_fast<'a>(
+        &self,
+        source: &'a str,
+        options: &TemplateOptions,
+        no_trim: bool,
+    ) -> &'a str {
+        let start = self.start as usize;
+        let end = self.end as usize;
+        if start == end {
+            return "";
         }
+        let text = &source[start..end];
+        if (self.flags & TEXT_STRIP_ANY) == 0 && no_trim {
+            return text;
+        }
+        self.prepare_str_slow(text, options)
+    }
 
-        // Fast path: no stripping needed — return borrowed reference, zero allocation
+    #[cold]
+    fn prepare_str_slow<'a>(&self, text: &'a str, options: &TemplateOptions) -> &'a str {
+        let flags = self.flags;
+        let strip_left = (flags & TEXT_STRIP_LEFT) != 0
+            || ((flags & TEXT_PREV_IS_TAG) != 0 && options.trimming.tag_right)
+            || ((flags & TEXT_PREV_IS_OUTPUT) != 0 && options.trimming.output_right);
+        let strip_right = (flags & TEXT_STRIP_RIGHT) != 0
+            || ((flags & TEXT_NEXT_IS_TAG) != 0 && options.trimming.tag_left)
+            || ((flags & TEXT_NEXT_IS_OUTPUT) != 0 && options.trimming.output_left);
+
         if !strip_left && !strip_right {
-            return std::borrow::Cow::Borrowed(text);
+            return text;
         }
 
         let bytes = text.as_bytes();
@@ -129,9 +168,19 @@ impl TextSpan {
         }
 
         if end <= start {
-            return std::borrow::Cow::Borrowed("");
+            ""
+        } else {
+            &text[start..end]
         }
-        // Safety: start and end are on ASCII char boundaries (all trimmed chars are ASCII)
-        std::borrow::Cow::Borrowed(&text[start..end])
+    }
+
+    /// Applies whitespace control, mirroring Fluid v3 `TextSpanStatement.PrepareBuffer`.
+    #[inline]
+    pub fn prepare<'a>(
+        &self,
+        source: &'a str,
+        options: &TemplateOptions,
+    ) -> std::borrow::Cow<'a, str> {
+        std::borrow::Cow::Borrowed(self.prepare_str(source, options))
     }
 }

@@ -391,7 +391,7 @@ pub fn inspect_value(value: &Value, depth: usize) -> String {
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Number(n) => n.render(),
         Value::BigNumber(bn) => bn.render(),
-        Value::Str(s) => inspect_string(&s.text),
+        Value::Str(s) => inspect_string(s.as_str()),
         Value::Range(r) => format!("{}..{}", r.start, r.end),
         Value::Array(items) => {
             let mut out = String::from("[");
@@ -418,8 +418,8 @@ pub fn inspect_value(value: &Value, depth: usize) -> String {
             out
         }
         Value::Date(dt) => crate::value::format_date_ruby(dt, false),
-        Value::DateZoned(dt, zone) => {
-            crate::value::format_date_ruby(dt, matches!(zone, crate::value::DateTimeZone::Utc))
+        Value::DateZoned(dz) => {
+            crate::value::format_date_ruby(&dz.0, matches!(dz.1, crate::value::DateTimeZone::Utc))
         }
         Value::SelfRef(_) => "Liquid::SelfDrop".to_string(),
         Value::ForLoop(_) => "forloop".to_string(),
@@ -627,7 +627,7 @@ pub fn try_to_int32_saturated(v: &Value) -> Option<i32> {
     match v {
         Value::Number(n) => Some(decimal_to_i32_saturated(n.0)),
         Value::BigNumber(bn) => Some(bn.to_i32_saturated()),
-        Value::Str(s) => try_parse_int32_saturated(&s.text),
+        Value::Str(s) => try_parse_int32_saturated(s.as_str()),
         Value::Binary(left, _) => try_to_int32_saturated(left),
         _ => None,
     }

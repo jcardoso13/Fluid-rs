@@ -83,12 +83,12 @@ pub fn register(registry: &mut FilterRegistry) {
         if zone.eq_ignore_ascii_case("local") {
             let tz = ctx.options.time_zone.unwrap_or(Tz::UTC);
             let converted = date.with_timezone(&tz).fixed_offset();
-            return Ok(Value::DateZoned(converted, crate::value::DateTimeZone::Zone(tz)));
+            return Ok(Value::date_in_zone(converted, tz));
         }
         match zone.parse::<Tz>() {
             Ok(tz) => {
                 let converted = date.with_timezone(&tz).fixed_offset();
-                Ok(Value::DateZoned(converted, crate::value::DateTimeZone::Zone(tz)))
+                Ok(Value::date_in_zone(converted, tz))
             }
             // Unknown/invalid zones return the date unconverted.
             Err(_) => Ok(Value::date(date)),
@@ -625,12 +625,12 @@ pub(crate) fn to_json(value: &Value, relaxed: bool) -> String {
                 n.to_string_value()
             }
         }
-        Value::BigNumber(bn) => match bn {
+        Value::BigNumber(bn) => match bn.as_ref() {
             BigNumber::Int(_) => json_string(&bn.render(), relaxed),
             BigNumber::Float(f) if f.is_finite() => bn.render().replace(".0e", "e"),
             BigNumber::Float(_) => "null".to_string(),
         },
-        Value::Str(s) => json_string(&s.text, relaxed),
+        Value::Str(s) => json_string(s.as_str(), relaxed),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(|v| to_json(v, relaxed)).collect();
             format!("[{}]", parts.join(","))
@@ -650,7 +650,8 @@ pub(crate) fn to_json(value: &Value, relaxed: bool) -> String {
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        Value::Date(dt) | Value::DateZoned(dt, _) => json_string(&dt.to_rfc3339(), relaxed),
+        Value::Date(dt) => json_string(&dt.to_rfc3339(), relaxed),
+        Value::DateZoned(dz) => json_string(&dz.0.to_rfc3339(), relaxed),
         Value::ForLoop(_) | Value::TableRowLoop(_) | Value::SelfRef(_) | Value::Function(_) => {
             "null".to_string()
         }

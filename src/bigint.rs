@@ -556,7 +556,7 @@ impl BigNumber {
         if let Some(dec) = bi.to_decimal() {
             crate::value::Value::Number(crate::number::Number(dec))
         } else {
-            crate::value::Value::BigNumber(BigNumber::Int(bi))
+            crate::value::Value::BigNumber(Box::new(BigNumber::Int(bi)))
         }
     }
 
@@ -567,17 +567,17 @@ impl BigNumber {
             return Err(crate::error::LiquidError::runtime("The result is not a number."));
         }
         if !f.is_finite() {
-            return Ok(crate::value::Value::BigNumber(BigNumber::Float(f)));
+            return Ok(crate::value::Value::BigNumber(Box::new(BigNumber::Float(f))));
         }
         // Very small non-zero floats or huge floats stay BigNumber::Float so Ruby scientific notation applies.
         if f != 0.0 && (f.abs() >= 7.9e28 || f.abs() < 1e-4) {
-            return Ok(crate::value::Value::BigNumber(BigNumber::Float(f)));
+            return Ok(crate::value::Value::BigNumber(Box::new(BigNumber::Float(f))));
         }
         if let Some(dec) = Decimal::from_f64_retain(f) {
             let num = crate::number::Number(dec).force_scale_at_least_one();
             Ok(crate::value::Value::Number(num))
         } else {
-            Ok(crate::value::Value::BigNumber(BigNumber::Float(f)))
+            Ok(crate::value::Value::BigNumber(Box::new(BigNumber::Float(f))))
         }
     }
 

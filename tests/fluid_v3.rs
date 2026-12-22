@@ -712,3 +712,81 @@ fn number_public_api_roundtrip() {
     let n = Number::from_f64(12.5);
     assert_eq!(n.to_string_value(), "12.5");
 }
+
+#[test]
+fn truncate_unicode_and_direct_write_parity() {
+    // Multi-byte UTF-8: byte length != char length ("café!" is 5 chars, 6 bytes)
+    assert_eq!(render("{{ 'café!' | truncate: 5 }}"), "café!");
+    assert_eq!(render("{{ 'café!!' | truncate: 5 }}"), "ca...");
+    assert_eq!(render("{{ 'café!!' | truncate: 5, '…' }}"), "café…");
+    assert_eq!(render("{{ '日本語テスト' | truncate: 5 }}"), "日本...");
+    assert_eq!(render("{{ '日本語テスト' | truncate: 2 }}"), "...");
+    assert_eq!(render("{{ 'hello world' | truncate: 8, '' }}"), "hello wo");
+    // Direct-write filter output must match assign-then-output identically
+    assert_eq!(
+        render("{% assign s = 'café!!' | truncate: 5, '…' %}{{ s }}|{{ 'café!!' | truncate: 5, '…' }}"),
+        "café…|café…"
+    );
+}
+
+#[test]
+fn forloop_copy_on_write_and_nested_parentloop() {
+    // Saving `forloop` in an outer variable must capture that iteration's snapshot
+    // (copy-on-write via Arc::make_mut), not mutate previous snapshots.
+    assert_eq!(
+        render(
+            "{% for x in (1..3) %}{% if forloop.index == 1 %}{% assign first_snap = forloop %}{% endif %}{{ forloop.index }}{% endfor %}:{{ first_snap.index }}:{{ first_snap.first }}"
+        ),
+        "123:1:true"
+    );
+
+    // Outer loop never mentions `forloop` directly, only inner loop references `parentloop`.
+    assert_eq!(
+        render(
+            "{% for a in (1..2) %}{% for b in (1..2) %}{{ forloop.parentloop.index }}-{{ forloop.index }};{% endfor %}{% endfor %}"
+        ),
+        "1-1;1-2;2-1;2-2;"
+    );
+
+    // Loop body with > 6 local variables overflows inline Frame storage cleanly.
+    assert_eq!(
+        render(
+            "{% for i in (1..2) %}{% assign a = i %}{% assign b = i | plus: 1 %}{% assign c = i | plus: 2 %}{% assign d = i | plus: 3 %}{% assign e = i | plus: 4 %}{% assign f = i | plus: 5 %}{% assign g = i | plus: 6 %}{{ a }},{{ g }};{% endfor %}"
+        ),
+        "1,7;2,8;"
+    );
+}
+
+#[test]
+fn non_identity_encoder_direct_write_filters() {
+    let opts = TemplateOptions::default();
+    let tpl = Template::parse(
+        "{{ '<b>hello world</b>' | truncate: 10 }}|{{ '  <a>  ' | strip }}|{{ '<b>' | append: 'c' }}|{{ 'b>' | prepend: '<' }}|{{ 'a&b' | replace: 'b', '<c>' }}|{{ '<b>' | raw }}|{{ '<b>' | escape }}|{{ 42 }}",
+    )
+    .unwrap();
+    let mut ctx = TemplateContext::new(&opts);
+    let rendered = tpl.render_with_encoder(&mut ctx, &fluid_rs::HtmlEncoder).unwrap();
+    assert_eq!(
+        rendered,
+        "&lt;b&gt;hell...|&lt;a&gt;|&lt;b&gt;c|&lt;b&gt;|a&amp;&lt;c&gt;|<b>|&lt;b&gt;|42"
+    );
+}
+
+#[test]
+fn byte_slice_parser_utf8_whitespace_and_operators() {
+    // Non-ASCII text, strings, and vertical-tab (\x0B) blank-block suppression
+    assert_eq!(render("{% if true %}\x0B{% assign x = 'café' %}\x0B{% endif %}{{ x }}"), "café");
+    assert_eq!(render("héllo {{ 'wörld' | upcase }} 🌍"), "héllo WÖRLD 🌍");
+
+    // Multi-byte Unicode with allow_string_escape_sequences = true
+    let mut opts = TemplateOptions::default();
+    opts.allow_string_escape_sequences = true;
+    assert_eq!(
+        render_with(r#"{{ "café\n日本語\"ok\"" }}"#, &opts, |_| {}),
+        "café\n日本語\"ok\""
+    );
+
+    // Invalid doubled operators (`>>`, `<<`) must fail to parse cleanly
+    assert!(Template::parse("{% if 1 >> 2 %}x{% endif %}").is_err());
+    assert!(Template::parse("{% if 1 << 2 %}x{% endif %}").is_err());
+}

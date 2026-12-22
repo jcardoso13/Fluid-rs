@@ -26,10 +26,10 @@ pub fn try_get_date_time_input(
 ) -> Option<(DateValue, DateZoneKind)> {
     match input {
         Value::Date(dt) => Some((*dt, DateZoneKind::Context)),
-        Value::DateZoned(dt, tz_kind) => match tz_kind {
-            crate::value::DateTimeZone::Context => Some((*dt, DateZoneKind::Context)),
-            crate::value::DateTimeZone::Utc => Some((*dt, DateZoneKind::Utc)),
-            crate::value::DateTimeZone::Zone(tz) => Some((*dt, DateZoneKind::Named(*tz))),
+        Value::DateZoned(dz) => match dz.1 {
+            crate::value::DateTimeZone::Context => Some((dz.0, DateZoneKind::Context)),
+            crate::value::DateTimeZone::Utc => Some((dz.0, DateZoneKind::Utc)),
+            crate::value::DateTimeZone::Zone(tz) => Some((dz.0, DateZoneKind::Named(tz))),
         },
         Value::Number(n) => {
             if !n.is_integer() {
@@ -41,7 +41,7 @@ pub fn try_get_date_time_input(
             Some((dt, DateZoneKind::Context))
         }
         Value::Str(s) => {
-            let raw = s.text.as_ref();
+            let raw = s.as_str();
             if raw.eq_ignore_ascii_case("now") || raw.eq_ignore_ascii_case("today") {
                 let now = ctx.now();
                 let dt = convert_to_context_tz(now.with_timezone(&Utc), ctx);

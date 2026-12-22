@@ -31,6 +31,13 @@ pub struct TrimmingFlags {
     pub output_right: bool,
 }
 
+impl TrimmingFlags {
+    #[inline]
+    pub fn is_none(&self) -> bool {
+        !self.tag_left && !self.tag_right && !self.output_left && !self.output_right
+    }
+}
+
 /// Loads external templates for `{% include %}` / `{% render %}` / `{% from %}`.
 pub trait TemplateLoader: Send + Sync {
     fn load(&self, name: &str) -> Option<String>;
@@ -176,17 +183,41 @@ impl TemplateOptions {
 }
 
 /// Number of inline slots per frame before spilling to HashMap.
-/// Matches Fluid C#'s `Scope.InlineCapacity = 3` (loop var, forloop, parentloop).
-const INLINE_CAPACITY: usize = 3;
+/// 6 slots covers root/template scopes with several variables and assigns
+/// without allocating a HashMap.
+const INLINE_CAPACITY: usize = 6;
+
+/// Number of inline frames stored directly on `TemplateContext` before spilling
+/// to `overflow_frames` (root + template + outer loop + inner loop).
+const INLINE_FRAMES: usize = 4;
+
+/// Scope variable key — avoids String allocation for static keys (`"forloop"`,
+/// `"parentloop"`) and AST-shared keys (loop variable `Arc<str>`).
+pub(crate) enum FrameKey {
+    Static(&'static str),
+    Shared(Arc<str>),
+    Owned(String),
+}
+
+impl FrameKey {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            FrameKey::Static(s) => s,
+            FrameKey::Shared(s) => s,
+            FrameKey::Owned(s) => s,
+        }
+    }
+}
 
 struct Frame {
     /// Inline slots for small scopes — avoids HashMap allocation.
     /// Compared with `eq_ignore_ascii_case` (no allocation on lookup).
-    inline_names: [Option<String>; INLINE_CAPACITY],
+    inline_names: [Option<FrameKey>; INLINE_CAPACITY],
     inline_values: [Option<Value>; INLINE_CAPACITY],
     inline_count: usize,
-    /// Overflow storage — only allocated when inline slots are full.
-    values: HashMap<String, Value>,
+    /// Overflow storage — boxed lazily only when inline slots are full (8 bytes when None).
+    values: Option<Box<HashMap<String, Value>>>,
     parent: usize,
     assignment: usize,
     /// The scope that was current when this frame was entered (restored on exit).
@@ -194,36 +225,48 @@ struct Frame {
 }
 
 impl Frame {
+    #[inline]
     fn new(parent: usize, assignment: usize, previous: usize) -> Self {
         Frame {
-            inline_names: [None, None, None],
-            inline_values: [None, None, None],
+            inline_names: [None, None, None, None, None, None],
+            inline_values: [None, None, None, None, None, None],
             inline_count: 0,
-            values: HashMap::new(),
+            values: None,
             parent,
             assignment,
             previous,
         }
     }
 
+    #[inline]
+    fn clear(&mut self) {
+        for i in 0..self.inline_count {
+            self.inline_names[i] = None;
+            self.inline_values[i] = None;
+        }
+        self.inline_count = 0;
+        if self.values.is_some() {
+            self.values = None;
+        }
+    }
+
     /// Look up a value by name, checking inline slots first (no allocation),
     /// then the overflow HashMap (requires lowercase key).
+    #[inline]
     fn get(&self, name: &str) -> Option<&Value> {
-        // Check inline slots first — case-insensitive, no allocation
         for i in 0..self.inline_count {
             if let Some(ref n) = self.inline_names[i] {
-                if n.eq_ignore_ascii_case(name) {
+                if n.as_str().eq_ignore_ascii_case(name) {
                     return self.inline_values[i].as_ref();
                 }
             }
         }
-        // Fall back to HashMap — avoid allocation for already-lowercase names
-        if !self.values.is_empty() {
+        if let Some(ref map) = self.values {
             if name.bytes().all(|b| !b.is_ascii_uppercase()) {
-                self.values.get(name)
+                map.get(name)
             } else {
                 let key = name.to_lowercase();
-                self.values.get(&key)
+                map.get(&key)
             }
         } else {
             None
@@ -235,7 +278,7 @@ impl Frame {
         // Check if name already exists in inline slots (update in place)
         for i in 0..self.inline_count {
             if let Some(ref n) = self.inline_names[i] {
-                if n.eq_ignore_ascii_case(name) {
+                if n.as_str().eq_ignore_ascii_case(name) {
                     self.inline_values[i] = Some(value);
                     return;
                 }
@@ -243,63 +286,80 @@ impl Frame {
         }
         // Check HashMap overflow — avoid allocation for already-lowercase names
         let is_lower = name.bytes().all(|b| !b.is_ascii_uppercase());
-        if !self.values.is_empty() {
+        if let Some(ref mut map) = self.values {
             if is_lower {
-                if self.values.contains_key(name) {
-                    self.values.insert(name.to_string(), value);
+                if let Some(slot) = map.get_mut(name) {
+                    *slot = value;
                     return;
                 }
             } else {
                 let key = name.to_lowercase();
-                if self.values.contains_key(&key) {
-                    self.values.insert(key, value);
+                if let Some(slot) = map.get_mut(&key) {
+                    *slot = value;
                     return;
                 }
             }
         }
         // Add to inline slots if available
         if self.inline_count < INLINE_CAPACITY {
-            self.inline_names[self.inline_count] = Some(name.to_string());
+            self.inline_names[self.inline_count] = Some(FrameKey::Owned(name.to_string()));
             self.inline_values[self.inline_count] = Some(value);
             self.inline_count += 1;
         } else {
-            // Slots full — spill to HashMap
+            // Slots full — spill to boxed HashMap
+            let map = self.values.get_or_insert_with(|| Box::new(HashMap::new()));
             if is_lower {
-                self.values.insert(name.to_string(), value);
+                map.insert(name.to_string(), value);
             } else {
-                self.values.insert(name.to_lowercase(), value);
+                map.insert(name.to_lowercase(), value);
             }
         }
+    }
+
+    /// Initializes the next inline slot on a freshly created frame without
+    /// scanning or allocating a `String`.
+    #[inline]
+    fn push_inline_slot(&mut self, key: FrameKey, value: Value) -> usize {
+        let slot = self.inline_count;
+        debug_assert!(slot < INLINE_CAPACITY);
+        self.inline_names[slot] = Some(key);
+        self.inline_values[slot] = Some(value);
+        self.inline_count = slot + 1;
+        slot
     }
 
     fn contains_key(&self, name: &str) -> bool {
         for i in 0..self.inline_count {
             if let Some(ref n) = self.inline_names[i] {
-                if n.eq_ignore_ascii_case(name) {
+                if n.as_str().eq_ignore_ascii_case(name) {
                     return true;
                 }
             }
         }
-        if !self.values.is_empty() {
+        if let Some(ref map) = self.values {
             if name.bytes().all(|b| !b.is_ascii_uppercase()) {
-                self.values.contains_key(name)
+                map.contains_key(name)
             } else {
                 let key = name.to_lowercase();
-                self.values.contains_key(&key)
+                map.contains_key(&key)
             }
         } else {
             false
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+    fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
         let inline_iter = (0..self.inline_count).filter_map(move |i| {
             match (&self.inline_names[i], &self.inline_values[i]) {
-                (Some(n), Some(v)) => Some((n, v)),
+                (Some(n), Some(v)) => Some((n.as_str(), v)),
                 _ => None,
             }
         });
-        inline_iter.chain(self.values.iter())
+        let map_iter = self
+            .values
+            .iter()
+            .flat_map(|m| m.iter().map(|(k, v)| (k.as_str(), v)));
+        inline_iter.chain(map_iter)
     }
 }
 
@@ -312,14 +372,18 @@ pub struct RenderTagGuard {
     prev_cycle_counters: HashMap<String, usize>,
     prev_ifchanged: Option<String>,
     prev_pending_interrupts: Vec<Completion>,
+    prev_for_continue_inline: [(usize, Option<Arc<str>>, i64); 2],
+    prev_for_continue_inline_len: usize,
+    prev_for_continue_overflow: Vec<(usize, Arc<str>, i64)>,
 }
 
 pub struct TemplateContext<'a> {
     pub options: &'a TemplateOptions,
-    frames: Vec<Frame>,
+    inline_frames: [Frame; INLINE_FRAMES],
+    frame_len: usize,
+    overflow_frames: Vec<Frame>,
     current: usize,
     root: usize,
-    global: Dict,
     recursion: usize,
     steps: usize,
     render_depth: usize,
@@ -331,8 +395,13 @@ pub struct TemplateContext<'a> {
     pub ifchanged_previous: Option<String>,
     /// Pending `break` / `continue` interrupts propagated across `include` arrays.
     pub pending_interrupts: Vec<Completion>,
+    /// Inline storage for `{% for ... offset: continue %}` state so loops never
+    /// allocate `format!` keys or pollute `Frame` inline slots.
+    for_continue_inline: [(usize, Option<Arc<str>>, i64); 2],
+    for_continue_inline_len: usize,
+    for_continue_overflow: Vec<(usize, Arc<str>, i64)>,
     /// Parsed templates loaded by `include`/`render`/`from`.
-    pub(crate) loaded: std::cell::RefCell<HashMap<String, LoadedTemplate>>,
+    pub(crate) loaded: std::cell::RefCell<Option<HashMap<String, LoadedTemplate>>>,
 }
 
 /// A parsed template cached for `include`/`render`/`from`, with its resolved path.
@@ -341,13 +410,18 @@ pub struct LoadedTemplate(pub Arc<crate::template::Template>, pub String);
 
 impl<'a> TemplateContext<'a> {
     pub fn new(options: &'a TemplateOptions) -> Self {
-        let root = Frame::new(GLOBAL, 0, 0);
         TemplateContext {
             options,
-            frames: vec![root],
+            inline_frames: [
+                Frame::new(GLOBAL, 0, 0),
+                Frame::new(0, 1, 0),
+                Frame::new(0, 0, 0),
+                Frame::new(0, 0, 0),
+            ],
+            frame_len: 1,
+            overflow_frames: Vec::new(),
             current: 0,
             root: 0,
-            global: options.global_values.clone(),
             recursion: 0,
             steps: 0,
             render_depth: 0,
@@ -356,8 +430,63 @@ impl<'a> TemplateContext<'a> {
             cycle_counters: HashMap::new(),
             ifchanged_previous: None,
             pending_interrupts: Vec::new(),
-            loaded: std::cell::RefCell::new(HashMap::new()),
+            for_continue_inline: [(0, None, 0), (0, None, 0)],
+            for_continue_inline_len: 0,
+            for_continue_overflow: Vec::new(),
+            loaded: std::cell::RefCell::new(None),
         }
+    }
+
+    #[inline]
+    fn frame(&self, idx: usize) -> &Frame {
+        if idx < INLINE_FRAMES {
+            &self.inline_frames[idx]
+        } else {
+            &self.overflow_frames[idx - INLINE_FRAMES]
+        }
+    }
+
+    #[inline]
+    fn frame_mut(&mut self, idx: usize) -> &mut Frame {
+        if idx < INLINE_FRAMES {
+            &mut self.inline_frames[idx]
+        } else {
+            &mut self.overflow_frames[idx - INLINE_FRAMES]
+        }
+    }
+
+    #[inline]
+    fn push_frame(&mut self, parent: usize, assignment: usize, previous: usize) -> usize {
+        let index = self.frame_len;
+        if index < INLINE_FRAMES {
+            let f = &mut self.inline_frames[index];
+            f.inline_count = 0;
+            f.parent = parent;
+            f.assignment = assignment;
+            f.previous = previous;
+        } else {
+            self.overflow_frames
+                .push(Frame::new(parent, assignment, previous));
+        }
+        self.frame_len = index + 1;
+        index
+    }
+
+    #[inline]
+    fn truncate_frames(&mut self, new_len: usize) {
+        if self.frame_len > INLINE_FRAMES {
+            if new_len >= INLINE_FRAMES {
+                self.overflow_frames.truncate(new_len - INLINE_FRAMES);
+                self.frame_len = new_len;
+                return;
+            }
+            self.overflow_frames.clear();
+        }
+        let end = self.frame_len.min(INLINE_FRAMES);
+        for i in new_len..end {
+            self.inline_frames[i].clear();
+        }
+        self.frame_len = new_len;
     }
 
     /// Returns the current moment in the context's time zone (or UTC).
@@ -387,15 +516,17 @@ impl<'a> TemplateContext<'a> {
         if self.render_depth > 0 {
             self.render_depth -= 1;
             if self.render_depth == 0 {
-                self.loaded.borrow_mut().clear();
+                if let Some(ref mut map) = *self.loaded.borrow_mut() {
+                    map.clear();
+                }
             }
         }
     }
 
     pub fn enter_template_scope(&mut self) {
         if self.current == self.root {
-            let index = self.frames.len();
-            self.frames.push(Frame::new(self.root, index, self.root));
+            let index = self.frame_len;
+            self.push_frame(self.root, index, self.root);
             self.current = index;
         }
     }
@@ -404,7 +535,7 @@ impl<'a> TemplateContext<'a> {
     pub fn get_from_scope(&self, scope_idx: usize, name: &str) -> Value {
         let mut idx = scope_idx;
         loop {
-            let frame = &self.frames[idx];
+            let frame = self.frame(idx);
             if let Some(v) = frame.get(name) {
                 return v.clone();
             }
@@ -413,7 +544,7 @@ impl<'a> TemplateContext<'a> {
             }
             idx = frame.parent;
         }
-        match self.global.get(name) {
+        match self.options.global_values.get(name) {
             Some(v) => v.clone(),
             None => Value::Undefined,
         }
@@ -426,16 +557,18 @@ impl<'a> TemplateContext<'a> {
 
     /// Whether increment/decrement counters have been used in this context.
     /// When false, `get_identifier` can skip the shadow_with_counter check.
+    #[inline]
     pub fn has_counters(&self) -> bool {
         self.has_counters
     }
 
     /// Walks the scope chain by reference; returns `None` when the name is unknown.
     /// Used by hot-path optimizations to avoid Value clones.
+    #[inline]
     pub fn get_ref(&self, name: &str) -> Option<&Value> {
         let mut idx = self.current;
         loop {
-            let frame = &self.frames[idx];
+            let frame = self.frame(idx);
             if let Some(v) = frame.get(name) {
                 return Some(v);
             }
@@ -444,7 +577,11 @@ impl<'a> TemplateContext<'a> {
             }
             idx = frame.parent;
         }
-        self.global.get(name)
+        if self.options.global_values.is_empty() {
+            None
+        } else {
+            self.options.global_values.get(name)
+        }
     }
 
     /// Assigns to the current assignment target (see `ScopeBehavior`).
@@ -452,8 +589,8 @@ impl<'a> TemplateContext<'a> {
         if !self.has_counters && name.starts_with(INCDEC_PREFIX) {
             self.has_counters = true;
         }
-        let target = self.frames[self.current].assignment;
-        self.frames[target].insert(name, value);
+        let target = self.frame(self.current).assignment;
+        self.frame_mut(target).insert(name, value);
     }
 
     /// Assigns into the current scope regardless of the assignment target.
@@ -461,20 +598,116 @@ impl<'a> TemplateContext<'a> {
         if !self.has_counters && name.starts_with(INCDEC_PREFIX) {
             self.has_counters = true;
         }
-        self.frames[self.current].insert(name, value);
+        let cur = self.current;
+        self.frame_mut(cur).insert(name, value);
     }
 
     /// Gets a value defined directly on the current scope (not parent scopes).
     pub fn get_own(&self, name: &str) -> Option<Value> {
-        self.frames[self.current].get(name).cloned()
+        self.frame(self.current).get(name).cloned()
     }
 
     /// Returns all `(name, Value)` pairs defined directly on the current scope.
     pub fn own_values(&self) -> Vec<(String, Value)> {
-        self.frames[self.current]
+        self.frame(self.current)
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect()
+    }
+
+    /// Initializes an inline slot on a freshly entered scope frame.
+    #[inline]
+    pub(crate) fn init_current_slot(&mut self, key: FrameKey, value: Value) -> usize {
+        let cur = self.current;
+        self.frame_mut(cur).push_inline_slot(key, value)
+    }
+
+    /// Directly overwrites a pre-initialized inline slot on the current frame (O(1),
+    /// no string comparison or allocation).
+    #[inline]
+    pub(crate) fn set_current_slot(&mut self, slot: usize, value: Value) {
+        let cur = self.current;
+        self.frame_mut(cur).inline_values[slot] = Some(value);
+    }
+
+    /// Updates a `ForLoopData` stored in `slot` of the current frame in place via
+    /// `Arc::make_mut` (zero allocation when unaliased, copy-on-write if captured).
+    #[inline]
+    pub(crate) fn update_forloop_slot(&mut self, slot: usize, iteration: usize, count: usize) {
+        let cur = self.current;
+        if let Some(Value::ForLoop(arc)) = self.frame_mut(cur).inline_values[slot].as_mut() {
+            let data = Arc::make_mut(arc);
+            data.index = iteration + 1;
+            data.index0 = iteration;
+            data.rindex = count - iteration;
+            data.rindex0 = count - iteration - 1;
+            data.first = iteration == 0;
+            data.last = iteration == count - 1;
+        }
+    }
+
+    /// Records the next `offset: continue` cursor in the current assignment scope
+    /// without allocating or touching `Frame` slots.
+    #[inline]
+    pub(crate) fn set_for_continue(&mut self, key: &Arc<str>, value: i64) {
+        let target = self.frame(self.current).assignment;
+        for i in 0..self.for_continue_inline_len {
+            let (frame, ref existing, ref mut val) = self.for_continue_inline[i];
+            if frame == target {
+                if let Some(existing) = existing {
+                    if Arc::ptr_eq(existing, key) || existing.as_ref().eq_ignore_ascii_case(key) {
+                        *val = value;
+                        return;
+                    }
+                }
+            }
+        }
+        if self.for_continue_inline_len < self.for_continue_inline.len() {
+            let idx = self.for_continue_inline_len;
+            self.for_continue_inline[idx] = (target, Some(Arc::clone(key)), value);
+            self.for_continue_inline_len = idx + 1;
+            return;
+        }
+        for (frame, existing, val) in &mut self.for_continue_overflow {
+            if *frame == target
+                && (Arc::ptr_eq(existing, key) || existing.as_ref().eq_ignore_ascii_case(key))
+            {
+                *val = value;
+                return;
+            }
+        }
+        self.for_continue_overflow.push((target, Arc::clone(key), value));
+    }
+
+    /// Looks up the active `offset: continue` cursor along the scope chain.
+    pub(crate) fn get_for_continue(&self, key: &str) -> i64 {
+        if self.for_continue_inline_len == 0 {
+            return 0;
+        }
+        let mut idx = self.current;
+        loop {
+            for i in 0..self.for_continue_inline_len {
+                let (frame, ref existing, val) = self.for_continue_inline[i];
+                if frame == idx {
+                    if let Some(existing) = existing {
+                        if existing.as_ref().eq_ignore_ascii_case(key) {
+                            return val;
+                        }
+                    }
+                }
+            }
+            for (frame, existing, val) in &self.for_continue_overflow {
+                if *frame == idx && existing.as_ref().eq_ignore_ascii_case(key) {
+                    return *val;
+                }
+            }
+            let parent = self.frame(idx).parent;
+            if parent == GLOBAL {
+                break;
+            }
+            idx = parent;
+        }
+        0
     }
 
     pub fn enter_scope(&mut self, behavior: ScopeBehavior) -> Result<usize> {
@@ -486,22 +719,40 @@ impl<'a> TemplateContext<'a> {
         let (parent, assignment) = match behavior {
             ScopeBehavior::Local => (self.current, usize::MAX),
             ScopeBehavior::WriteThrough => {
-                (self.current, self.frames[self.current].assignment)
+                (self.current, self.frame(self.current).assignment)
             }
             ScopeBehavior::Isolated => (self.root, usize::MAX),
         };
-        let index = self.frames.len();
+        let index = self.frame_len;
         let assignment = if assignment == usize::MAX { index } else { assignment };
-        self.frames.push(Frame::new(parent, assignment, previous));
+        self.push_frame(parent, assignment, previous);
         self.current = index;
         Ok(index)
     }
 
     pub fn exit_scope(&mut self, index: usize) {
         debug_assert_eq!(self.current, index);
-        self.current = self.frames[index].previous;
-        self.frames.truncate(index);
+        self.current = self.frame(index).previous;
+        self.truncate_frames(index);
         self.recursion -= 1;
+        if self.for_continue_inline_len > 0 {
+            let mut write = 0;
+            for read in 0..self.for_continue_inline_len {
+                if self.for_continue_inline[read].0 < index {
+                    if write != read {
+                        self.for_continue_inline[write] =
+                            std::mem::replace(&mut self.for_continue_inline[read], (0, None, 0));
+                    }
+                    write += 1;
+                } else {
+                    self.for_continue_inline[read] = (0, None, 0);
+                }
+            }
+            self.for_continue_inline_len = write;
+            if !self.for_continue_overflow.is_empty() {
+                self.for_continue_overflow.retain(|(frame, _, _)| *frame < index);
+            }
+        }
     }
 
     /// Enters a `{% render %}` isolated scope: isolates variables to `root`, resets
@@ -512,12 +763,20 @@ impl<'a> TemplateContext<'a> {
         let prev_cycle_counters = std::mem::take(&mut self.cycle_counters);
         let prev_ifchanged = self.ifchanged_previous.take();
         let prev_pending_interrupts = std::mem::take(&mut self.pending_interrupts);
+        let prev_for_continue_inline =
+            std::mem::replace(&mut self.for_continue_inline, [(0, None, 0), (0, None, 0)]);
+        let prev_for_continue_inline_len =
+            std::mem::replace(&mut self.for_continue_inline_len, 0);
+        let prev_for_continue_overflow = std::mem::take(&mut self.for_continue_overflow);
         Ok(RenderTagGuard {
             scope_index,
             prev_in_render,
             prev_cycle_counters,
             prev_ifchanged,
             prev_pending_interrupts,
+            prev_for_continue_inline,
+            prev_for_continue_inline_len,
+            prev_for_continue_overflow,
         })
     }
 
@@ -526,6 +785,9 @@ impl<'a> TemplateContext<'a> {
         self.cycle_counters = guard.prev_cycle_counters;
         self.ifchanged_previous = guard.prev_ifchanged;
         self.pending_interrupts = guard.prev_pending_interrupts;
+        self.for_continue_inline = guard.prev_for_continue_inline;
+        self.for_continue_inline_len = guard.prev_for_continue_inline_len;
+        self.for_continue_overflow = guard.prev_for_continue_overflow;
         self.exit_scope(guard.scope_index);
     }
 
@@ -533,7 +795,7 @@ impl<'a> TemplateContext<'a> {
     /// belonging to the current template or `render` partial.
     pub fn get_frame_id(&self, mut scope_idx: usize) -> usize {
         while scope_idx != self.root {
-            let parent = self.frames[scope_idx].parent;
+            let parent = self.frame(scope_idx).parent;
             if parent == GLOBAL || parent == self.root {
                 break;
             }
@@ -564,21 +826,21 @@ impl<'a> TemplateContext<'a> {
         if self.get_frame_id(self.current) == frame_id {
             return self.current;
         }
-        let mut idx = self.frames[self.current].previous;
+        let mut idx = self.frame(self.current).previous;
         loop {
-            if idx < self.frames.len() && self.get_frame_id(idx) == frame_id {
+            if idx < self.frame_len && self.get_frame_id(idx) == frame_id {
                 return idx;
             }
-            if idx == 0 || idx >= self.frames.len() {
+            if idx == 0 || idx >= self.frame_len {
                 break;
             }
-            let prev = self.frames[idx].previous;
+            let prev = self.frame(idx).previous;
             if prev == idx {
                 break;
             }
             idx = prev;
         }
-        if frame_id < self.frames.len() {
+        if frame_id < self.frame_len {
             frame_id
         } else {
             self.root
@@ -647,10 +909,10 @@ impl<'a> TemplateContext<'a> {
         }
         let mut idx = scope_idx;
         while idx != self.root && idx != GLOBAL {
-            if self.frames[idx].contains_key(name) {
+            if self.frame(idx).contains_key(name) {
                 return value;
             }
-            idx = self.frames[idx].parent;
+            idx = self.frame(idx).parent;
         }
         let counter = self.get_from_scope(scope_idx, &Self::incdec_key(name));
         if counter.is_nil() {

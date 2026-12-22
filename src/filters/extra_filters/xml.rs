@@ -76,7 +76,7 @@ fn kind_of(value: &Value) -> Kind {
         Value::Bool(_) => Kind::Boolean,
         Value::Number(_) | Value::BigNumber(_) => Kind::Number,
         // `JsonSerializer.Serialize(DateTime)` produces an ISO string.
-        Value::Str(_) | Value::Date(_) | Value::DateZoned(_, _) => Kind::Str,
+        Value::Str(_) | Value::Date(_) | Value::DateZoned(_) => Kind::Str,
         Value::Array(_) | Value::Range(_) => Kind::Array,
         Value::Dict(_) => Kind::Object,
         Value::Binary(left, _) => kind_of(left),
@@ -615,8 +615,9 @@ fn scalar_text(value: &Value) -> String {
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Number(n) => n.to_string_value(),
         Value::BigNumber(bn) => bn.render(),
-        Value::Str(s) => escape_text(&ascii_lossy(&s.text)),
-        Value::Date(dt) | Value::DateZoned(dt, _) => escape_text(&date_text(dt)),
+        Value::Str(s) => escape_text(&ascii_lossy(s.as_str())),
+        Value::Date(dt) => escape_text(&date_text(dt)),
+        Value::DateZoned(dz) => escape_text(&date_text(&dz.0)),
         Value::Binary(left, _) => scalar_text(left),
         Value::Array(_) | Value::Range(_) | Value::Dict(_) => String::new(),
     }

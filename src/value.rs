@@ -50,44 +50,150 @@ pub fn format_date_ruby(dt: &DateValue, utc: bool) -> String {
     format!("{base} {sign}{hours:02}{mins:02}")
 }
 
+/// Maximum UTF-8 byte length stored inline in [`StrValue`] without heap allocation.
+/// Chosen so `StrRepr` is 24 bytes with 4 discriminant states, letting rustc pack
+/// all 18 variants of [`Value`] into 24 bytes via niche optimization.
+pub(crate) const INLINE_STR_CAP: usize = 22;
+
+#[derive(Clone)]
+enum StrRepr {
+    InlineEncoded { len: u8, buf: [u8; INLINE_STR_CAP] },
+    InlineRaw { len: u8, buf: [u8; INLINE_STR_CAP] },
+    HeapEncoded(Arc<str>),
+    HeapRaw(Arc<str>),
+}
+
 /// A string value and its "already encoded" flag. `escape`, `escape_once` and
 /// `raw` manipulate the flag; it controls whether the template encoder is
 /// applied when the value is written to the output.
 ///
-/// `raw_bytes` optionally preserves non-UTF-8 bytes produced by `base64_decode` /
-/// `base64_url_safe_decode` so re-encoding with `base64_encode` round-trips.
-#[derive(Debug, Clone)]
+/// Strings up to 22 UTF-8 bytes are stored inline with zero heap allocation;
+/// longer strings share an `Arc<str>`.
+#[derive(Clone)]
 pub struct StrValue {
-    pub text: Arc<str>,
-    pub encode: bool,
-    pub raw_bytes: Option<Arc<[u8]>>,
+    repr: StrRepr,
+}
+
+impl fmt::Debug for StrValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StrValue")
+            .field("text", &self.as_str())
+            .field("encode", &self.encode())
+            .finish()
+    }
 }
 
 impl StrValue {
-    pub fn new(text: impl Into<String>, encode: bool) -> Self {
-        StrValue {
-            text: Arc::from(text.into()),
-            encode,
-            raw_bytes: None,
+    #[inline]
+    pub fn new(text: impl AsRef<str>, encode: bool) -> Self {
+        Self::from_str_with_encode(text.as_ref(), encode)
+    }
+
+    #[inline]
+    pub fn from_str_with_encode(s: &str, encode: bool) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= INLINE_STR_CAP {
+            let mut buf = [0u8; INLINE_STR_CAP];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::from_inline_buf(buf, bytes.len() as u8, encode)
+        } else {
+            let arc: Arc<str> = Arc::from(s);
+            StrValue {
+                repr: if encode {
+                    StrRepr::HeapEncoded(arc)
+                } else {
+                    StrRepr::HeapRaw(arc)
+                },
+            }
         }
+    }
+
+    #[inline]
+    pub(crate) fn from_inline_buf(buf: [u8; INLINE_STR_CAP], len: u8, encode: bool) -> Self {
+        debug_assert!((len as usize) <= INLINE_STR_CAP);
+        debug_assert!(std::str::from_utf8(&buf[..len as usize]).is_ok());
+        StrValue {
+            repr: if encode {
+                StrRepr::InlineEncoded { len, buf }
+            } else {
+                StrRepr::InlineRaw { len, buf }
+            },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_two(a: &str, b: &str, encode: bool) -> Self {
+        let total = a.len().saturating_add(b.len());
+        if total <= INLINE_STR_CAP {
+            let mut buf = [0u8; INLINE_STR_CAP];
+            buf[..a.len()].copy_from_slice(a.as_bytes());
+            buf[a.len()..total].copy_from_slice(b.as_bytes());
+            return Self::from_inline_buf(buf, total as u8, encode);
+        }
+        let mut out = String::with_capacity(total);
+        out.push_str(a);
+        out.push_str(b);
+        Self::from_str_with_encode(&out, encode)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         match String::from_utf8(bytes) {
-            Ok(s) => StrValue {
-                text: Arc::from(s),
-                encode: true,
-                raw_bytes: None,
-            },
+            Ok(s) => Self::from_str_with_encode(&s, true),
             Err(err) => {
                 let raw = err.into_bytes();
-                let lossy = String::from_utf8_lossy(&raw).into_owned();
-                StrValue {
-                    text: Arc::from(lossy),
-                    encode: true,
-                    raw_bytes: Some(Arc::from(raw.into_boxed_slice())),
-                }
+                let lossy = String::from_utf8_lossy(&raw);
+                Self::from_str_with_encode(&lossy, true)
             }
+        }
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match &self.repr {
+            StrRepr::InlineEncoded { len, buf } | StrRepr::InlineRaw { len, buf } => {
+                let n = (*len as usize).min(INLINE_STR_CAP);
+                std::str::from_utf8(&buf[..n]).unwrap_or("")
+            }
+            StrRepr::HeapEncoded(s) | StrRepr::HeapRaw(s) => s,
+        }
+    }
+
+    #[inline]
+    pub fn text(&self) -> &str {
+        self.as_str()
+    }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.repr {
+            StrRepr::InlineEncoded { len, buf } | StrRepr::InlineRaw { len, buf } => {
+                &buf[..(*len as usize).min(INLINE_STR_CAP)]
+            }
+            StrRepr::HeapEncoded(s) | StrRepr::HeapRaw(s) => s.as_bytes(),
+        }
+    }
+
+    #[inline]
+    pub fn encode(&self) -> bool {
+        matches!(
+            self.repr,
+            StrRepr::InlineEncoded { .. } | StrRepr::HeapEncoded(_)
+        )
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        match &self.repr {
+            StrRepr::InlineEncoded { len, .. } | StrRepr::InlineRaw { len, .. } => *len == 0,
+            StrRepr::HeapEncoded(s) | StrRepr::HeapRaw(s) => s.is_empty(),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        match &self.repr {
+            StrRepr::InlineEncoded { len, .. } | StrRepr::InlineRaw { len, .. } => *len as usize,
+            StrRepr::HeapEncoded(s) | StrRepr::HeapRaw(s) => s.len(),
         }
     }
 }
@@ -119,6 +225,7 @@ impl Dict {
         }
     }
 
+    #[inline]
     pub fn get(&self, key: &str) -> Option<&Value> {
         // Fast path: exact match (common when template case matches data case)
         for (k, v) in &self.entries {
@@ -222,7 +329,7 @@ pub enum FunctionData {
         /// Parameter names and their evaluated default values (captured at macro definition time).
         params: Vec<(String, Value)>,
         statements: Arc<Vec<Statement>>,
-        texts: Arc<[crate::ast::TextSpan]>,
+        texts: Arc<crate::ast::TextTable>,
     },
     Native(Arc<NativeFunctionFn>),
 }
@@ -331,7 +438,7 @@ pub enum Value {
     Bool(bool),
     Number(Number),
     /// Numbers outside `Decimal` range or IEEE floats (`Infinity`, `-Infinity`, `NaN`, `1e30`).
-    BigNumber(BigNumber),
+    BigNumber(Box<BigNumber>),
     Str(StrValue),
     Array(Arc<Vec<Value>>),
     /// Integer range `(start..end)`, distinct from `Array` in Fluid v3.
@@ -340,7 +447,7 @@ pub enum Value {
     /// A moment inheriting context timezone (kept as 1-tuple for API compatibility).
     Date(DateValue),
     /// A moment with explicit timezone provenance (UTC or `time_zone` filter).
-    DateZoned(DateValue, DateTimeZone),
+    DateZoned(Box<(DateValue, DateTimeZone)>),
     ForLoop(Arc<ForLoopData>),
     TableRowLoop(Arc<TableRowData>),
     /// The `self` object (`Liquid::SelfDrop`), storing the frame ID of the template/partial it belongs to.
@@ -354,11 +461,13 @@ pub enum Value {
 }
 
 impl Value {
-    pub fn str(text: impl Into<String>) -> Value {
+    #[inline]
+    pub fn str(text: impl AsRef<str>) -> Value {
         Value::Str(StrValue::new(text, true))
     }
 
-    pub fn raw_str(text: impl Into<String>) -> Value {
+    #[inline]
+    pub fn raw_str(text: impl AsRef<str>) -> Value {
         Value::Str(StrValue::new(text, false))
     }
 
@@ -372,7 +481,7 @@ impl Value {
                 return Value::Number(Number(d));
             }
         }
-        Value::BigNumber(bn)
+        Value::BigNumber(Box::new(bn))
     }
 
     pub fn int(v: i64) -> Value {
@@ -404,11 +513,11 @@ impl Value {
     }
 
     pub fn date_utc(dt: DateValue) -> Value {
-        Value::DateZoned(dt, DateTimeZone::Utc)
+        Value::DateZoned(Box::new((dt, DateTimeZone::Utc)))
     }
 
     pub fn date_in_zone(dt: DateValue, tz: chrono_tz::Tz) -> Value {
-        Value::DateZoned(dt, DateTimeZone::Zone(tz))
+        Value::DateZoned(Box::new((dt, DateTimeZone::Zone(tz))))
     }
 
     pub fn function(func: FunctionData) -> Value {
@@ -426,7 +535,7 @@ impl Value {
     pub fn as_date(&self) -> Option<(DateValue, DateTimeZone)> {
         match self {
             Value::Date(dt) => Some((*dt, DateTimeZone::Context)),
-            Value::DateZoned(dt, tz) => Some((*dt, *tz)),
+            Value::DateZoned(dz) => Some((dz.0, dz.1)),
             _ => None,
         }
     }
@@ -469,7 +578,7 @@ impl Value {
         match self {
             Value::Number(n) => *n,
             Value::BigNumber(bn) => bn.to_decimal().map(Number).unwrap_or_else(Number::zero),
-            Value::Str(s) => match parse_ruby_number(&s.text) {
+            Value::Str(s) => match parse_ruby_number(s.as_str()) {
                 crate::unicode::ParsedNumber::Decimal(n) => n,
                 crate::unicode::ParsedNumber::Big(bn) => {
                     bn.to_decimal().map(Number).unwrap_or_else(Number::zero)
@@ -493,6 +602,29 @@ impl Value {
         }
     }
 
+    /// Zero-allocation string view when possible (borrows `Value::Str`, static
+    /// literals for `Nil`/`Bool`/small integers, allocates only when needed).
+    #[inline]
+    pub fn as_cow_str(&self) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        match self {
+            Value::Str(s) => Cow::Borrowed(s.as_str()),
+            Value::Nil | Value::Undefined | Value::Blank | Value::Empty | Value::Function(_) => {
+                Cow::Borrowed("")
+            }
+            Value::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
+            Value::Number(n) => match n.small_int_str() {
+                Some(s) => Cow::Borrowed(s),
+                None => Cow::Owned(n.to_string_value()),
+            },
+            Value::ForLoop(_) => Cow::Borrowed("forloop"),
+            Value::TableRowLoop(_) => Cow::Borrowed("tablerowloop"),
+            Value::SelfRef(_) => Cow::Borrowed("Liquid::SelfDrop"),
+            Value::Binary(_, result) => Cow::Borrowed(if *result { "true" } else { "false" }),
+            _ => Cow::Owned(self.to_string_value()),
+        }
+    }
+
     /// `ToStringValue()`: mirrors Fluid v3 per-value string conversion.
     pub fn to_string_value(&self) -> String {
         match self {
@@ -500,7 +632,7 @@ impl Value {
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Number(n) => n.to_string_value(),
             Value::BigNumber(bn) => bn.render(),
-            Value::Str(s) => s.text.to_string(),
+            Value::Str(s) => s.as_str().to_string(),
             Value::Array(items) => {
                 let mut out = String::new();
                 for item in items.iter() {
@@ -511,7 +643,7 @@ impl Value {
             Value::Range(r) => format!("{}..{}", r.start, r.end),
             Value::Dict(_) => inspect_value(self, 0),
             Value::Date(dt) => format_date_ruby(dt, false),
-            Value::DateZoned(dt, tz) => format_date_ruby(dt, matches!(tz, DateTimeZone::Utc)),
+            Value::DateZoned(dz) => format_date_ruby(&dz.0, matches!(dz.1, DateTimeZone::Utc)),
             Value::ForLoop(_) => "forloop".to_string(),
             Value::TableRowLoop(_) => "tablerowloop".to_string(),
             Value::SelfRef(_) => "Liquid::SelfDrop".to_string(),
@@ -522,44 +654,84 @@ impl Value {
 
     /// `WriteToAsync`: the rendered form of the value (Fluid v3).
     pub fn write_to(&self, output: &mut Output, encoder: &dyn Encoder) -> Result<()> {
+        self.write_to_with(output, &encoder)
+    }
+
+    /// Monomorphized hot-path version of `write_to`, avoiding dynamic dispatch
+    /// on `Encoder` and intermediate `String` allocations for numbers.
+    #[inline]
+    pub fn write_to_with<E: Encoder>(&self, output: &mut Output, encoder: &E) -> Result<()> {
         match self {
             Value::Nil | Value::Undefined | Value::Blank | Value::Empty => Ok(()),
-            Value::Bool(b) => output.write(&encoder.encode(if *b { "true" } else { "false" })),
-            Value::Number(n) => {
-                // Fast path: write integer numbers directly without intermediate String.
-                // The encoder is identity for the common case; for custom encoders,
-                // fall back to the allocating path.
-                if n.scale() == 0 {
-                    n.write_to(output)?;
-                    Ok(())
+            Value::Str(s) => {
+                let text = s.as_str();
+                if s.encode() && !encoder.is_identity() {
+                    output.write(&encoder.encode(text))
                 } else {
-                    output.write(&encoder.encode(&n.render()))
+                    output.write(text)
                 }
             }
-            Value::BigNumber(bn) => output.write(&encoder.encode(&bn.render())),
-            Value::Str(s) => {
-                if s.encode {
-                    output.write(&encoder.encode(&s.text))
+            Value::Number(n) => {
+                let mut buf = [0u8; 48];
+                let s = n.format_into(&mut buf);
+                if encoder.is_identity() {
+                    output.write(&s)
                 } else {
-                    output.write(&s.text)
+                    output.write(&encoder.encode(&s))
+                }
+            }
+            Value::Bool(b) => {
+                let s = if *b { "true" } else { "false" };
+                if encoder.is_identity() {
+                    output.write(s)
+                } else {
+                    output.write(&encoder.encode(s))
+                }
+            }
+            Value::BigNumber(bn) => {
+                let s = bn.render();
+                if encoder.is_identity() {
+                    output.write(&s)
+                } else {
+                    output.write(&encoder.encode(&s))
                 }
             }
             Value::Array(items) => {
                 // Fluid v3: array elements are written through their own WriteToAsync (with encoding).
                 for item in items.iter() {
-                    item.write_to(output, encoder)?;
+                    item.write_to_with(output, encoder)?;
                 }
                 Ok(())
             }
-            Value::Range(r) => output.write(&encoder.encode(&format!("{}..{}", r.start, r.end))),
-            Value::Dict(_) => output.write(&encoder.encode(&inspect_value(self, 0))),
+            Value::Range(r) => {
+                let s = format!("{}..{}", r.start, r.end);
+                if encoder.is_identity() {
+                    output.write(&s)
+                } else {
+                    output.write(&encoder.encode(&s))
+                }
+            }
+            Value::Dict(_) => {
+                let s = inspect_value(self, 0);
+                if encoder.is_identity() {
+                    output.write(&s)
+                } else {
+                    output.write(&encoder.encode(&s))
+                }
+            }
             Value::Date(dt) => output.write(&format_date_ruby(dt, false)),
-            Value::DateZoned(dt, tz) => {
-                output.write(&format_date_ruby(dt, matches!(tz, DateTimeZone::Utc)))
+            Value::DateZoned(dz) => {
+                output.write(&format_date_ruby(&dz.0, matches!(dz.1, DateTimeZone::Utc)))
             }
             Value::ForLoop(_) | Value::TableRowLoop(_) | Value::Function(_) => Ok(()),
-            Value::SelfRef(_) => output.write(&encoder.encode("Liquid::SelfDrop")),
-            Value::Binary(left, _) => left.write_to(output, encoder),
+            Value::SelfRef(_) => {
+                if encoder.is_identity() {
+                    output.write("Liquid::SelfDrop")
+                } else {
+                    output.write(&encoder.encode("Liquid::SelfDrop"))
+                }
+            }
+            Value::Binary(left, _) => left.write_to_with(output, encoder),
         }
     }
 
@@ -582,7 +754,7 @@ impl Value {
             },
             Value::Str(s) => match other {
                 Value::Blank | Value::Nil | Value::Undefined | Value::Empty => other.equals(self),
-                Value::Str(o) => s.text == o.text,
+                Value::Str(o) => s.as_bytes() == o.as_bytes(),
                 _ => false,
             },
             Value::Bool(b) => match other {
@@ -599,14 +771,14 @@ impl Value {
                 Value::Blank | Value::Nil | Value::Undefined => true,
                 Value::Bool(b) => !b,
                 Value::Empty => false,
-                Value::Str(s) => s.text.trim().is_empty(),
+                Value::Str(s) => s.as_str().trim().is_empty(),
                 Value::Array(items) => items.is_empty(),
                 Value::Dict(d) => d.is_empty(),
                 _ => false,
             },
             Value::Empty => match other {
                 Value::Empty => true,
-                Value::Str(s) => s.text.is_empty(),
+                Value::Str(s) => s.is_empty(),
                 Value::Array(items) => items.is_empty(),
                 Value::Dict(d) => d.is_empty(),
                 _ => false,
@@ -628,8 +800,11 @@ impl Value {
                 Value::Blank | Value::Empty => d.is_empty(),
                 _ => false,
             },
-            Value::Date(dt) | Value::DateZoned(dt, _) => {
+            Value::Date(dt) => {
                 matches!(other.as_date(), Some((o, _)) if *dt == o)
+            }
+            Value::DateZoned(dz) => {
+                matches!(other.as_date(), Some((o, _)) if dz.0 == o)
             }
             Value::SelfRef(frame) => matches!(other, Value::SelfRef(o) if frame == o),
             Value::ForLoop(_) | Value::TableRowLoop(_) | Value::Function(_) => false,
@@ -656,7 +831,7 @@ impl Value {
                 Value::Str(_) => {
                     Err(LiquidError::runtime("comparison of Integer with String failed"))
                 }
-                Value::Date(_) | Value::DateZoned(_, _) => {
+                Value::Date(_) | Value::DateZoned(_) => {
                     let cls = if n.is_integer() { "Integer" } else { "Float" };
                     Err(LiquidError::runtime(format!("comparison of {cls} with Time failed")))
                 }
@@ -680,36 +855,41 @@ impl Value {
                 Value::Str(_) => {
                     Err(LiquidError::runtime("comparison of Integer with String failed"))
                 }
-                Value::Date(_) | Value::DateZoned(_, _) => {
+                Value::Date(_) | Value::DateZoned(_) => {
                     let cls = if bn.is_integral() { "Integer" } else { "Float" };
                     Err(LiquidError::runtime(format!("comparison of {cls} with Time failed")))
                 }
                 _ => Ok(None),
             },
             Value::Str(s) => match other {
-                Value::Str(o) => Ok(Some(s.text.cmp(&o.text))),
+                Value::Str(o) => Ok(Some(s.as_bytes().cmp(o.as_bytes()))),
                 Value::Number(_) | Value::BigNumber(_) => {
                     Err(LiquidError::runtime("comparison of String with Integer failed"))
                 }
-                Value::Date(_) | Value::DateZoned(_, _) => {
+                Value::Date(_) | Value::DateZoned(_) => {
                     Err(LiquidError::runtime("comparison of String with Time failed"))
                 }
                 _ => Ok(None),
             },
-            Value::Date(dt) | Value::DateZoned(dt, _) => match other {
-                Value::Date(o) | Value::DateZoned(o, _) => Ok(Some(dt.cmp(o))),
-                Value::Str(_) => {
-                    Err(LiquidError::runtime("comparison of Time with String failed"))
+            Value::Date(_) | Value::DateZoned(_) => {
+                let dt = self.as_date().unwrap().0;
+                match other {
+                    Value::Date(_) | Value::DateZoned(_) => {
+                        Ok(Some(dt.cmp(&other.as_date().unwrap().0)))
+                    }
+                    Value::Str(_) => {
+                        Err(LiquidError::runtime("comparison of Time with String failed"))
+                    }
+                    Value::Number(_) => Err(LiquidError::runtime(format!(
+                        "comparison of Time with {} failed",
+                        other.to_string_value()
+                    ))),
+                    Value::BigNumber(_) => {
+                        Err(LiquidError::runtime("comparison of Time with Integer failed"))
+                    }
+                    _ => Ok(None),
                 }
-                Value::Number(_) => Err(LiquidError::runtime(format!(
-                    "comparison of Time with {} failed",
-                    other.to_string_value()
-                ))),
-                Value::BigNumber(_) => {
-                    Err(LiquidError::runtime("comparison of Time with Integer failed"))
-                }
-                _ => Ok(None),
-            },
+            }
             _ => Ok(None),
         }
     }
@@ -721,7 +901,7 @@ impl Value {
     /// - `Dict`: checks **string** keys (`Hash#include?`)
     pub fn contains(&self, other: &Value) -> bool {
         match self {
-            Value::Str(s) => s.text.contains(&other.to_string_value()),
+            Value::Str(s) => s.as_str().contains(other.as_cow_str().as_ref()),
             Value::Array(items) => items.iter().any(|item| item.equals(other)),
             Value::Range(r) => match other {
                 Value::Number(n) => {
@@ -786,13 +966,19 @@ impl Value {
             }
             Value::Undefined | Value::Blank | Value::Empty => Value::Nil,
             Value::Str(s) => match name {
-                "size" => Value::int(s.text.chars().count() as i64),
-                "first" => match s.text.chars().next() {
-                    Some(c) => Value::str(c.to_string()),
+                "size" => Value::int(s.as_str().chars().count() as i64),
+                "first" => match s.as_str().chars().next() {
+                    Some(c) => {
+                        let mut buf = [0u8; 4];
+                        Value::str(c.encode_utf8(&mut buf))
+                    }
                     None => Value::str(""),
                 },
-                "last" => match s.text.chars().next_back() {
-                    Some(c) => Value::str(c.to_string()),
+                "last" => match s.as_str().chars().next_back() {
+                    Some(c) => {
+                        let mut buf = [0u8; 4];
+                        Value::str(c.encode_utf8(&mut buf))
+                    }
                     None => Value::str(""),
                 },
                 _ => Value::Nil,
@@ -1098,7 +1284,7 @@ fn from_json_impl(value: &serde_json::Value, coerce_dates: bool) -> Value {
                 return Value::Number(num);
             }
             if let Some(f) = n.as_f64() {
-                return Value::BigNumber(BigNumber::Float(f));
+                return Value::BigNumber(Box::new(BigNumber::Float(f)));
             }
             Value::Nil
         }
@@ -1108,7 +1294,7 @@ fn from_json_impl(value: &serde_json::Value, coerce_dates: bool) -> Value {
                     return Value::date(date);
                 }
             }
-            Value::str(s.clone())
+            Value::str(s)
         }
         serde_json::Value::Array(items) => {
             Value::array(items.iter().map(|v| from_json_impl(v, coerce_dates)).collect::<Vec<Value>>())
@@ -1120,5 +1306,37 @@ fn from_json_impl(value: &serde_json::Value, coerce_dates: bool) -> Value {
             }
             Value::dict(dict)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_size_is_24_bytes() {
+        assert_eq!(std::mem::size_of::<StrValue>(), 24);
+        assert_eq!(std::mem::size_of::<Value>(), 24);
+    }
+
+    #[test]
+    fn str_value_sso_boundaries_and_encode_flag() {
+        for len in [0usize, 1, 21, 22, 23, 64] {
+            let s = "a".repeat(len);
+            let enc = StrValue::new(&s, true);
+            let raw = StrValue::new(&s, false);
+            assert_eq!(enc.as_str(), s);
+            assert_eq!(raw.as_str(), s);
+            assert_eq!(enc.len(), len);
+            assert_eq!(enc.is_empty(), len == 0);
+            assert!(enc.encode());
+            assert!(!raw.encode());
+        }
+        // Multibyte UTF-8 spanning the 22-byte inline boundary
+        let utf8_22 = "é".repeat(11); // 22 UTF-8 bytes
+        let utf8_24 = "é".repeat(12); // 24 UTF-8 bytes -> heap
+        assert_eq!(StrValue::new(&utf8_22, true).as_str(), utf8_22);
+        assert_eq!(StrValue::new(&utf8_24, false).as_str(), utf8_24);
+        assert!(!StrValue::new(&utf8_24, false).encode());
     }
 }
