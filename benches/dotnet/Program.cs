@@ -65,6 +65,11 @@ public class Program
 {
     public static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--mem")
+        {
+            MemBench.Run();
+            return;
+        }
         BenchmarkRunner.Run<FluidBenchmarks>();
     }
 }

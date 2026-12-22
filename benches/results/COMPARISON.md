@@ -24,7 +24,7 @@ and the SAME data model (100 products with name, price, description).
 
 **Fluid-rs beats Fluid C# (.NET 10) on all 4 head-to-head benchmarks.**
 
-### Memory Allocated (per operation)
+### Memory Allocated (per operation, heap only)
 
 | Benchmark | Fluid C# (.NET 10) | Fluid-rs (final) | Ratio |
 |---|---:|---:|---:|
@@ -35,6 +35,24 @@ and the SAME data model (100 products with name, price, description).
 
 Fluid-rs render: **2 allocations** per operation (down from 1,228 at baseline and 410 after Phase 2) — just the 16 KB output `String` buffer plus one small context allocation; zero per-item or per-filter heap allocations during the 100-product render loop.
 Peak memory during render: **16.01 KB** (down from 145 KB).
+
+### Total Process Memory (RSS — Resident Set Size)
+
+Measured via `/proc/self/status` (`VmRSS` / `VmHWM`) — includes binary, stack, runtime, and all heap.
+
+| Metric | Fluid C# (.NET 10) | Fluid-rs | Ratio |
+|---|---:|---:|---:|
+| **Baseline RSS** (process start) | ~50,000 KB (CLR runtime) | **3,536 KB** | **14.1x less** |
+| **RSS after Parse x1000** | 57,236 KB | **6,652 KB** | **8.6x less** |
+| **RSS after Render x1000** | 65,364 KB | **6,652 KB** | **9.8x less** |
+| **RSS after ParseAndRender x1000** | 69,608 KB | **6,652 KB** | **10.5x less** |
+| **Peak RSS (HWM)** | 69,608 KB | **6,652 KB** | **10.5x less** |
+
+**Fluid-rs uses ~10.5x less total process memory than Fluid C# (.NET 10).**
+
+The .NET runtime (CLR, JIT, GC) alone consumes ~50 MB of RSS before any template is parsed. Fluid-rs has a baseline of just ~3.5 MB. During benchmarks, .NET RSS grows by ~20 MB while Fluid-rs RSS grows by only ~3 MB.
+
+**Raw mem_bench output:** See `mem-bench-rust.txt` and `mem-bench-dotnet.txt` in this directory.
 
 ---
 

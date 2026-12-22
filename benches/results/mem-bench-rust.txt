@@ -1,0 +1,37 @@
+Baseline RSS (process start): 3624960 bytes (3540.00 KB)
+
+Parse x1000 (per-op):
+  Total allocated:  6216000 bytes (6070.31 KB)  [heap only]
+  Peak allocated:   6169 bytes (6.02 KB)  [heap only]
+  Allocation count: 30000
+  Current RSS:      4792320 bytes (4680.00 KB)  [total process]
+  Peak RSS (HWM):   4792320 bytes (4680.00 KB)  [total process]
+
+  Per operation: 6220.10 bytes
+
+Render x1000 (per-op):
+  Total allocated:  16392000 bytes (16007.81 KB)  [heap only]
+  Peak allocated:   16392 bytes (16.01 KB)  [heap only]
+  Allocation count: 2000
+  Current RSS:      4812800 bytes (4700.00 KB)  [total process]
+  Peak RSS (HWM):   4812800 bytes (4700.00 KB)  [total process]
+
+  Per operation: 16396.10 bytes
+  Per operation allocations: 2.0
+
+ParseAndRender x1000 (per-op):
+  Total allocated:  22608000 bytes (22078.12 KB)  [heap only]
+  Peak allocated:   22561 bytes (22.03 KB)  [heap only]
+  Allocation count: 32000
+  Current RSS:      4816896 bytes (4704.00 KB)  [total process]
+  Peak RSS (HWM):   4816896 bytes (4704.00 KB)  [total process]
+
+  Per operation: 22612.10 bytes
+
+Single Render (detailed):
+  Total allocated:  21969 bytes (21.45 KB)  [heap only]
+  Peak allocated:   21969 bytes (21.45 KB)  [heap only]
+  Allocation count: 141
+  Current RSS:      4825088 bytes (4712.00 KB)  [total process]
+  Peak RSS (HWM):   4825088 bytes (4712.00 KB)  [total process]
+

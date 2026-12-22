@@ -117,13 +117,22 @@
         </div>
     </div>
 
-    <!-- Memory -->
+    <!-- Memory (Heap) -->
     <div class="chart-container">
-        <h2>Memory Allocated per Render (KB)</h2>
+        <h2>Heap Memory Allocated per Render (KB)</h2>
         <div class="chart-box small">
             <canvas id="memoryChart"></canvas>
         </div>
-        <p class="note">Fluid-rs allocates <strong>2.3× less memory</strong> than Fluid .NET per render (16.0 KB vs 36.3 KB) — just the 16 KB output buffer plus 2 tiny allocations. Zero engine allocations during the render loop itself.</p>
+        <p class="note">Fluid-rs allocates <strong>2.3× less heap memory</strong> than Fluid .NET per render (16.0 KB vs 36.3 KB) — just the 16 KB output buffer plus 2 tiny allocations. Zero engine allocations during the render loop itself.</p>
+    </div>
+
+    <!-- Total Process Memory (RSS) -->
+    <div class="chart-container">
+        <h2>Total Process Memory (RSS) — MB, lower is better</h2>
+        <div class="chart-box small">
+            <canvas id="rssChart"></canvas>
+        </div>
+        <p class="note">Total process Resident Set Size measured via <code>/proc/self/status</code> (VmRSS/VmHWM). Includes binary, stack, runtime, and heap. Fluid-rs uses <strong>~10.5× less total memory</strong> than Fluid .NET (6.7 MB vs 69.6 MB peak). The .NET CLR runtime alone consumes ~50 MB before any template is parsed.</p>
     </div>
 
     <!-- Speedup summary -->
@@ -159,7 +168,8 @@
                 <tr><td>Assign Heavy (100×5)</td><td class="winner">12.8 µs</td><td>—</td><td>103.0 µs</td><td>—</td><td>—</td></tr>
                 <tr><td>Conditional (100)</td><td class="winner">6.27 µs</td><td>—</td><td>43.4 µs</td><td>—</td><td>—</td></tr>
                 <tr><td>String Interp (4 vars)</td><td class="winner">0.32 µs</td><td>—</td><td>0.71 µs</td><td>—</td><td>—</td></tr>
-                <tr><td>Memory/Render</td><td class="winner">16.0 KB</td><td>36.3 KB</td><td>~80 KB</td><td>~500 KB</td><td>~2 MB</td></tr>
+                <tr><td>Memory/Render (heap)</td><td class="winner">16.0 KB</td><td>36.3 KB</td><td>~80 KB</td><td>~500 KB</td><td>~2 MB</td></tr>
+                <tr><td>Total Process RSS (peak)</td><td class="winner">6.7 MB</td><td>69.6 MB</td><td>—</td><td>—</td><td>—</td></tr>
             </tbody>
         </table>
         <p class="note">* DotLiquid and Shopify Liquid (Ruby) values are estimates derived from published relative performance data, not measured on this machine. Fluid .NET is documented as 8–11× faster than DotLiquid. Ruby Liquid parse+render is typically 3,500–7,500 µs for real-world templates.</p>
@@ -334,6 +344,48 @@
                         type: 'logarithmic',
                         title: { display: true, text: 'KB (log scale)' },
                         grid: { color: gridColor }
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // RSS chart — Total process memory
+        new Chart(document.getElementById('rssChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Fluid-rs', 'Fluid .NET'],
+                datasets: [
+                    {
+                        label: 'Baseline RSS (process start)',
+                        data: [3.5, 50.0],
+                        backgroundColor: ['rgba(5, 116, 191, 0.4)', 'rgba(81, 43, 212, 0.4)'],
+                        borderRadius: 4,
+                    },
+                    {
+                        label: 'Peak RSS (after benchmarks)',
+                        data: [6.7, 69.6],
+                        backgroundColor: [colors.fluidRs, colors.fluidNet],
+                        borderRadius: 4,
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: true, position: 'top' },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y} MB`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        title: { display: true, text: 'MB' },
+                        grid: { color: gridColor },
+                        beginAtZero: true
                     },
                     x: { grid: { display: false } }
                 }

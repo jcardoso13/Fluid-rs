@@ -1,0 +1,26 @@
+Parse x1000:
+  GC allocated:    2936928 bytes (2868.09 KB)  [heap only]
+  Current RSS:     58613760 bytes (57240.00 KB)  [total process]
+  Peak RSS (HWM):  58638336 bytes (57264.00 KB)  [total process]
+
+  Per operation: 2936.93 bytes
+
+Render x1000:
+  GC allocated:    2702200 bytes (2638.87 KB)  [heap only]
+  Current RSS:     66985984 bytes (65416.00 KB)  [total process]
+  Peak RSS (HWM):  66985984 bytes (65416.00 KB)  [total process]
+
+  Per operation: 2702.20 bytes
+
+ParseAndRender x1000:
+  GC allocated:    6123736 bytes (5980.21 KB)  [heap only]
+  Current RSS:     71270400 bytes (69600.00 KB)  [total process]
+  Peak RSS (HWM):  71270400 bytes (69600.00 KB)  [total process]
+
+  Per operation: 6123.74 bytes
+
+Single Render (detailed):
+  GC allocated:    29616 bytes (28.92 KB)  [heap only]
+  Current RSS:     71270400 bytes (69600.00 KB)  [total process]
+  Peak RSS (HWM):  71270400 bytes (69600.00 KB)  [total process]
+

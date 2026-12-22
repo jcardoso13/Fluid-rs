@@ -1,5 +1,6 @@
 //! Memory measurement binary for Fluid-rs.
-//! Uses a custom global allocator to track allocations during rendering.
+//! Uses a custom global allocator to track heap allocations during rendering,
+//! plus /proc/self/status for total process RSS (Resident Set Size).
 //!
 //! Run with: cargo run --release --bin mem_bench
 
@@ -67,6 +68,34 @@ unsafe impl GlobalAlloc for TrackingAllocator {
 #[global_allocator]
 static GLOBAL: TrackingAllocator = TrackingAllocator;
 
+/// Read a memory value (in kB) from /proc/self/status by field name.
+/// Returns bytes. Falls back to 0 if the field is not found.
+fn read_proc_status(field: &str) -> usize {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if line.starts_with(field) {
+                // Format: "FieldName:\t   123 kB"
+                if let Some(val_str) = line.split_whitespace().nth(1) {
+                    if let Ok(kb) = val_str.parse::<usize>() {
+                        return kb * 1024;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Current Resident Set Size (total process memory in use right now).
+fn current_rss() -> usize {
+    read_proc_status("VmRSS:")
+}
+
+/// Peak Resident Set Size (high-water mark — max total process memory).
+fn peak_rss() -> usize {
+    read_proc_status("VmHWM:")
+}
+
 const PRODUCT_TEMPLATE: &str = include_str!("../../benches/templates/product.liquid");
 const PRODUCT_COUNT: usize = 100;
 const LOREM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum";
@@ -95,14 +124,22 @@ fn report(label: &str) {
     let allocated = ALLOCATED.load(Ordering::SeqCst);
     let peak = PEAK.load(Ordering::SeqCst);
     let count = ALLOC_COUNT.load(Ordering::SeqCst);
+    let rss = current_rss();
+    let rss_peak = peak_rss();
     println!("{}:", label);
-    println!("  Total allocated:  {} bytes ({:.2} KB)", allocated, allocated as f64 / 1024.0);
-    println!("  Peak memory:      {} bytes ({:.2} KB)", peak, peak as f64 / 1024.0);
+    println!("  Total allocated:  {} bytes ({:.2} KB)  [heap only]", allocated, allocated as f64 / 1024.0);
+    println!("  Peak allocated:   {} bytes ({:.2} KB)  [heap only]", peak, peak as f64 / 1024.0);
     println!("  Allocation count: {}", count);
-    println!("  Avg alloc size:   {:.1} bytes", allocated as f64 / count as f64);
+    println!("  Current RSS:      {} bytes ({:.2} KB)  [total process]", rss, rss as f64 / 1024.0);
+    println!("  Peak RSS (HWM):   {} bytes ({:.2} KB)  [total process]", rss_peak, rss_peak as f64 / 1024.0);
+    println!();
 }
 
 fn main() {
+    let baseline_rss = current_rss();
+    println!("Baseline RSS (process start): {} bytes ({:.2} KB)", baseline_rss, baseline_rss as f64 / 1024.0);
+    println!();
+
     let data = build_products_json();
     let fluid_value = fluid_rs::from_json(&data);
 
