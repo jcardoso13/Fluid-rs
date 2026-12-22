@@ -1,6 +1,6 @@
 [package]
 name = "fluid-rs"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Rust port of the Fluid .NET implementation of the Liquid Template Language"
 license = "MIT"

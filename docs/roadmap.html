@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fluid-rs Roadmap — Logic Apps Expression Parity</title>
+    <style>
+        :root {
+            --bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
+            --done: #3fb950; --planned: #d29922; --partial: #db6d28; --na: #6e7681;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+            background: var(--bg); color: var(--fg); padding: 2rem; max-width: 1100px; margin: 0 auto;
+            line: 1.6;
+        }
+        h1 { font-size: 1.8rem; margin-bottom: 0.5rem; }
+        h2 { font-size: 1.3rem; margin: 2rem 0 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+        h3 { font-size: 1.05rem; margin: 1.5rem 0 0.75rem; color: var(--muted); }
+        .subtitle { color: var(--muted); margin-bottom: 2rem; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 1rem 0; }
+        th, td { padding: 0.45rem 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+        th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+        .badge {
+            display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px;
+            font-size: 0.75rem; font-weight: 600; white-space: nowrap;
+        }
+        .b-done { background: rgba(63,185,80,0.15); color: var(--done); }
+        .b-planned { background: rgba(210,153,34,0.15); color: var(--planned); }
+        .b-partial { background: rgba(219,109,40,0.15); color: var(--partial); }
+        .b-na { background: rgba(110,118,129,0.15); color: var(--na); }
+        .legend { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; font-size: 0.85rem; }
+        .stats {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 1rem; margin: 1.5rem 0;
+        }
+        .stat {
+            background: #161b22; border: 1px solid var(--border); border-radius: 8px;
+            padding: 1rem; text-align: center;
+        }
+        .stat .num { font-size: 1.8rem; font-weight: 700; }
+        .stat .label { color: var(--muted); font-size: 0.8rem; margin-top: 0.25rem; }
+        code { background: #161b22; padding: 0.1rem 0.35rem; border-radius: 3px; font-size: 0.85em; }
+        .note { color: var(--muted); font-size: 0.85rem; margin-top: 0.5rem; }
+        a { color: #58a6ff; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <h1>🗺️ Fluid-rs Roadmap</h1>
+    <p class="subtitle">Logic Apps expression function parity — making Fluid-rs the most complete data scripting engine for Rust.</p>
+
+    <div class="stats">
+        <div class="stat"><div class="num" style="color:var(--done)">22</div><div class="label">Already Available</div></div>
+        <div class="stat"><div class="num" style="color:var(--partial)">18</div><div class="label">Partial / Alternative</div></div>
+        <div class="stat"><div class="num" style="color:var(--planned)">45+</div><div class="label">Planned</div></div>
+        <div class="stat"><div class="num" style="color:var(--na)">12</div><div class="label">N/A (Workflow-specific)</div></div>
+    </div>
+
+    <div class="legend">
+        <span><span class="badge b-done">✅ Available</span> Implemented in Fluid-rs</span>
+        <span><span class="badge b-partial">⚠️ Partial</span> Available with different name/semantics</span>
+        <span><span class="badge b-planned">📋 Planned</span> On the roadmap</span>
+        <span><span class="badge b-na">➖ N/A</span> Workflow-specific, not applicable</span>
+    </div>
+
+    <h2>String Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>concat()</code></td><td><code>append</code> / <code>join</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>append for strings, join for arrays</td></tr>
+            <tr><td><code>contains()</code></td><td><code>contains</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator, not a filter</td></tr>
+            <tr><td><code>endsWith()</code></td><td><code>endsWith</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>startsWith()</code></td><td><code>startsWith</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>indexOf()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Returns first index of substring</td></tr>
+            <tr><td><code>lastIndexOf()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Returns last index of substring</td></tr>
+            <tr><td><code>nthIndexOf()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Returns nth index of substring</td></tr>
+            <tr><td><code>substring()</code></td><td><code>slice</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>slice uses (start, length), substring uses (start, end)</td></tr>
+            <tr><td><code>toLower()</code></td><td><code>downcase</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>toUpper()</code></td><td><code>upcase</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>trim()</code></td><td><code>strip</code></td><td><span class="badge b-done">✅ Available</span></td><td>Also lstrip/rstrip</td></tr>
+            <tr><td><code>replace()</code></td><td><code>replace</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>split()</code></td><td><code>split</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>length()</code></td><td><code>size</code></td><td><span class="badge b-done">✅ Available</span></td><td>Works on strings and arrays</td></tr>
+            <tr><td><code>formatNumber()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>.NET-style number formatting</td></tr>
+            <tr><td><code>encodeUriComponent()</code></td><td><code>url_encode</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>decodeUriComponent()</code></td><td><code>url_decode</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>dataUri()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Convert to data URI</td></tr>
+            <tr><td><code>dataUriToString()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Decode data URI</td></tr>
+            <tr><td><code>uriComponent()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Encode URI component (RFC 3986)</td></tr>
+            <tr><td><code>uriComponentToString()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Decode URI component</td></tr>
+            <tr><td><code>uriHost()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract host from URI</td></tr>
+            <tr><td><code>uriPath()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract path from URI</td></tr>
+            <tr><td><code>uriPathAndQuery()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract path+query from URI</td></tr>
+            <tr><td><code>uriPort()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract port from URI</td></tr>
+            <tr><td><code>uriQuery()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract query from URI</td></tr>
+            <tr><td><code>uriScheme()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Extract scheme from URI</td></tr>
+            <tr><td><code>trimByteOrderMark()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Remove UTF-8 BOM</td></tr>
+            <tr><td><code>guid()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Generate a UUID/GUID</td></tr>
+            <tr><td><code>base64()</code></td><td><code>base64_encode</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>base64ToString()</code></td><td><code>base64_decode</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>base64ToBinary()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Decode to byte array</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Collection Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>createArray()</code></td><td>Array literal <code>[1, 2, 3]</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Liquid syntax, not a function</td></tr>
+            <tr><td><code>first()</code></td><td><code>first</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>last()</code></td><td><code>last</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>take()</code></td><td><code>slice: 0, n</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>slice achieves the same result</td></tr>
+            <tr><td><code>skip()</code></td><td><code>slice: n, rest</code></td><td><span class="badge b-planned">📋 Planned</span></td><td>Add dedicated skip filter</td></tr>
+            <tr><td><code>join()</code></td><td><code>join</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>length()</code></td><td><code>size</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>empty()</code></td><td><code>empty</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>contains()</code></td><td><code>contains</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>union()</code></td><td><code>concat</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>concat doesn't deduplicate</td></tr>
+            <tr><td><code>intersection()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Common elements between arrays</td></tr>
+            <tr><td><code>reverse()</code></td><td><code>reverse</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>chunk()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Split array into fixed-size chunks</td></tr>
+            <tr><td><code>select()</code></td><td><code>map</code></td><td><span class="badge b-done">✅ Available</span></td><td>map transforms elements</td></tr>
+            <tr><td><code>where()</code></td><td><code>where</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>foreach()</code></td><td><code>{% for %}</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Tag, not a function</td></tr>
+            <tr><td><code>mergeObjects()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Deep merge two objects</td></tr>
+            <tr><td><code>addProperty()</code></td><td><code>add_property</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>removeProperty()</code></td><td><code>remove_property</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>setProperty()</code></td><td><code>set_property</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>createObject()</code></td><td><code>create_object</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>createArray()</code></td><td><code>create_list</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>addToList()</code></td><td><code>add_to_list</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>removeFromList()</code></td><td><code>remove_from_list</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>coalesce()</code></td><td><code>coalesce</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>xpath()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>XPath evaluation on XML</td></tr>
+            <tr><td><code>xml()</code></td><td><code>xml</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>json()</code></td><td><code>json</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Date & Time Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>utcNow()</code></td><td><code>"now"</code> / <code>"today"</code></td><td><span class="badge b-done">✅ Available</span></td><td>String literals in Fluid v3</td></tr>
+            <tr><td><code>addDays()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add days to a date</td></tr>
+            <tr><td><code>addHours()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add hours to a date</td></tr>
+            <tr><td><code>addMinutes()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add minutes to a date</td></tr>
+            <tr><td><code>addSeconds()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add seconds to a date</td></tr>
+            <tr><td><code>addMonths()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add months to a date</td></tr>
+            <tr><td><code>addYears()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add years to a date</td></tr>
+            <tr><td><code>addToTime()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Add arbitrary time interval</td></tr>
+            <tr><td><code>subtractFromTime()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Subtract time interval</td></tr>
+            <tr><td><code>convertFromUtc()</code></td><td><code>time_zone</code> (Fluid v3)</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>time_zone filter available</td></tr>
+            <tr><td><code>convertToUtc()</code></td><td><code>time_zone</code> (Fluid v3)</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>time_zone filter available</td></tr>
+            <tr><td><code>convertTimeZone()</code></td><td><code>time_zone</code> (Fluid v3)</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>time_zone filter available</td></tr>
+            <tr><td><code>dateDifference()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Difference between two dates</td></tr>
+            <tr><td><code>dayOfMonth()</code></td><td><code>date: "%d"</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Via strftime</td></tr>
+            <tr><td><code>dayOfWeek()</code></td><td><code>date: "%w"</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Via strftime</td></tr>
+            <tr><td><code>dayOfYear()</code></td><td><code>date: "%j"</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Via strftime</td></tr>
+            <tr><td><code>formatDateTime()</code></td><td><code>date</code> / <code>format_date_time</code></td><td><span class="badge b-done">✅ Available</span></td><td>date for strftime, format_date_time for .NET-style</td></tr>
+            <tr><td><code>getFutureTime()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Current time + interval</td></tr>
+            <tr><td><code>getPastTime()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Current time - interval</td></tr>
+            <tr><td><code>startOfDay()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Midnight of the day</td></tr>
+            <tr><td><code>startOfHour()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Start of the hour</td></tr>
+            <tr><td><code>startOfMonth()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>First day of the month</td></tr>
+            <tr><td><code>ticks()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>.NET ticks (100ns intervals)</td></tr>
+            <tr><td><code>parseDateTime()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Parse string to date</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Logical & Comparison Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>and()</code></td><td><code>and</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>or()</code></td><td><code>or</code> operator</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>not()</code></td><td><code>!</code> / unless</td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Operator / tag</td></tr>
+            <tr><td><code>if()</code></td><td><code>{% if %}</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Tag, not a function</td></tr>
+            <tr><td><code>equals()</code></td><td><code>==</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>strongEquals()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Strict type + value equality</td></tr>
+            <tr><td><code>greater()</code></td><td><code>&gt;</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>greaterOrEquals()</code></td><td><code>&gt;=</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>less()</code></td><td><code>&lt;</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>lessOrEquals()</code></td><td><code>&lt;=</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>Binary operator</td></tr>
+            <tr><td><code>coalesce()</code></td><td><code>coalesce</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>true</code> / <code>false</code></td><td><code>true</code> / <code>false</code></td><td><span class="badge b-done">✅ Available</span></td><td>Literals</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Conversion Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>bool()</code> / <code>boolean()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to boolean</td></tr>
+            <tr><td><code>float()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to float</td></tr>
+            <tr><td><code>int()</code> / <code>integer()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to integer</td></tr>
+            <tr><td><code>string()</code></td><td><code>string</code> (CloudLiquid)</td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>array()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to array</td></tr>
+            <tr><td><code>object()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to object</td></tr>
+            <tr><td><code>binary()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to byte array</td></tr>
+            <tr><td><code>decimal()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Cast to decimal</td></tr>
+            <tr><td><code>isInt()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Type check: integer</td></tr>
+            <tr><td><code>isFloat()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Type check: float</td></tr>
+            <tr><td><code>datatype()</code></td><td><code>datatype</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+            <tr><td><code>convertToNumber()</code></td><td><code>convert_to_number</code></td><td><span class="badge b-done">✅ Available</span></td><td>CloudLiquid DataFilter</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Math Functions</h2>
+    <table>
+        <thead><tr><th>Logic Apps Function</th><th>Liquid Equivalent</th><th>Status</th><th>Notes</th></tr></thead>
+        <tbody>
+            <tr><td><code>add()</code></td><td><code>plus</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>sub()</code></td><td><code>minus</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>mul()</code></td><td><code>times</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>div()</code></td><td><code>divided_by</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>mod()</code></td><td><code>modulo</code></td><td><span class="badge b-done">✅ Available</span></td><td>Same semantics</td></tr>
+            <tr><td><code>max()</code></td><td><code>at_least</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>at_least is per-value, not array max</td></tr>
+            <tr><td><code>min()</code></td><td><code>at_most</code></td><td><span class="badge b-partial">⚠️ Partial</span></td><td>at_most is per-value, not array min</td></tr>
+            <tr><td><code>range()</code></td><td><code>(1..5)</code></td><td><span class="badge b-done">✅ Available</span></td><td>Range literal syntax</td></tr>
+            <tr><td><code>rand()</code></td><td>—</td><td><span class="badge b-planned">📋 Planned</span></td><td>Random integer in range</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Workflow Functions (N/A)</h2>
+    <p class="note">These functions are specific to the Azure Logic Apps runtime and have no meaning in a standalone template engine. They are listed for completeness.</p>
+    <table>
+        <thead><tr><th>Function</th><th>Status</th><th>Reason</th></tr></thead>
+        <tbody>
+            <tr><td><code>action()</code> / <code>actions()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>trigger()</code> / <code>triggerBody()</code> / <code>triggerOutputs()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>variables()</code> / <code>parameters()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>workflow()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>listCallbackUrl()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>appsetting()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Azure App Service context</td></tr>
+            <tr><td><code>iterationHandles()</code> / <code>iterationIndexes()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>outputs()</code> / <code>result()</code> / <code>body()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>trackingId()</code> / <code>clientTrackingId()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+            <tr><td><code>encodeUrlComponent()</code> (workflow variant)</td><td><span class="badge b-na">➖ N/A</span></td><td>Duplicate of string function</td></tr>
+            <tr><td><code>formatTimeSpan()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>.NET TimeSpan-specific</td></tr>
+            <tr><td><code>listCallbackUrl()</code></td><td><span class="badge b-na">➖ N/A</span></td><td>Requires Logic Apps runtime context</td></tr>
+        </tbody>
+    </table>
+
+    <h2>Implementation Priority</h2>
+    <table>
+        <thead><tr><th>Priority</th><th>Functions</th><th>Rationale</th></tr></thead>
+        <tbody>
+            <tr><td><strong>P1 — High value, low effort</strong></td><td><code>substring</code>, <code>indexOf</code>, <code>lastIndexOf</code>, <code>skip</code>, <code>take</code>, <code>chunk</code>, <code>guid</code>, <code>rand</code>, <code>bool</code>, <code>int</code>, <code>float</code>, <code>string</code> (cast), <code>isInt</code>, <code>isFloat</code>, <code>strongEquals</code>, <code>trimByteOrderMark</code></td><td>Simple string/type operations, frequently used in data transforms</td></tr>
+            <tr><td><strong>P2 — High value, medium effort</strong></td><td><code>addDays</code>…<code>addYears</code>, <code>startOfDay</code>…<code>startOfMonth</code>, <code>formatNumber</code>, <code>parseDateTime</code>, <code>dateDifference</code>, <code>convertTimeZone</code>, <code>union</code>, <code>intersection</code>, <code>mergeObjects</code>, <code>base64ToBinary</code>, <code>binary</code></td><td>Date arithmetic and collection operations are core to data pipelines</td></tr>
+            <tr><td><strong>P3 — Medium value, higher effort</strong></td><td><code>uriHost</code>…<code>uriScheme</code> (7 URI functions), <code>dataUri</code>, <code>dataUriToString</code>, <code>uriComponent</code>, <code>uriComponentToString</code>, <code>getFutureTime</code>, <code>getPastTime</code>, <code>addToTime</code>, <code>subtractFromTime</code>, <code>ticks</code>, <code>xpath</code></td><td>URI parsing and advanced date operations</td></tr>
+        </tbody>
+    </table>
+
+    <p class="note" style="margin-top:2rem">
+        Reference: <a href="https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-functions-reference">Azure Logic Apps Workflow Definition Language Functions</a> ·
+        Function catalog sourced from <code>logicforge-core/src/expr/functions.rs</code>
+    </p>
+</body>
+</html>

@@ -4,7 +4,7 @@
 
 ### The Liquid Template Language for Rust — with .NET Fluid parity
 
-**A production-grade, behaviorally-accurate Rust implementation of the [Liquid](https://shopify.github.io/liquid/) template language, ported from [Fluid](https://github.com/sebastienros/fluid) v3.0.1.**
+**A production-grade, behaviorally-accurate Rust implementation of the [Liquid](https://shopify.github.io/liquid/) template language, ported from [Fluid](https://github.com/sebastienros/fluid) v3.0.1. Also a data scripting engine for cloud workload transformations.**
 
 [![crates.io](https://img.shields.io/crates/v/fluid-rs.svg?style=flat-square&color=0574BF)](https://crates.io/crates/fluid-rs)
 [![docs.rs](https://img.shields.io/docsrs/fluid-rs?style=flat-square&color=0574BF)](https://docs.rs/fluid-rs)
@@ -37,6 +37,46 @@ assert_eq!(template.render(&mut context).unwrap(), "Hello World!");
 
 ---
 
+## 🔄 More Than Templates — A Data Scripting Language
+
+Fluid-rs is not just a template engine. It's a **data scripting language** for modeling data transformations in cloud workload scenarios — the same role that Azure Logic Apps expressions, AWS Step Functions intrinsics, and Google Cloud Workflows expressions play in their respective ecosystems.
+
+```liquid
+{% comment %} Transform an order payload: enrich, filter, reshape {% endcomment %}
+{% assign premium = order.items | where: "tier", "gold" %}
+{% assign total = premium | map: "price" | sum %}
+{% assign discounted = total | times: 0.9 | round: 2 %}
+{% capture_json result %}
+  { "original": {{ total }}, "discounted": {{ discounted }}, "savings": {{ total | minus: discounted }} }
+{% endcapture_json %}
+```
+
+| Capability | Liquid Templates | Fluid-rs Data Scripting |
+|---|:---:|:---:|
+| Variable assignment & scoping | ✅ | ✅ |
+| Conditional logic (`if`/`case`) | ✅ | ✅ |
+| Collection transforms (`map`/`where`/`sum`) | ✅ | ✅ |
+| JSON/XML capture & parsing | ❌ | ✅ `capture_json`/`capture_xml` |
+| Object manipulation (`add_property`/`remove_property`) | ❌ | ✅ CloudLiquid filters |
+| Type inspection & coercion | ❌ | ✅ `datatype`/`convert_to_number` |
+| Null-safe access (`coalesce`) | ❌ | ✅ CloudLiquid filters |
+| Culture-aware date formatting | ❌ | ✅ `format_date_time` |
+| Logic Apps expression functions | ❌ | 🗺️ [Roadmap](docs/roadmap.html) |
+
+This positions Fluid-rs as the embedding engine for **workflow automation**, **ETL pipelines**, **API response shaping**, and **event-driven data transformation** — anywhere you need to model "take this payload, apply these rules, produce that output" without writing host-language code.
+
+---
+
+## 🗺️ Roadmap: Logic Apps Expression Parity
+
+Fluid-rs aims to be the most complete data scripting engine for Rust by implementing the full [Azure Logic Apps expression function](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-functions-reference) catalog as Liquid filters. See the **[complete roadmap →](docs/roadmap.html)** for the full function-by-function breakdown.
+
+**Already available** (via CloudLiquid DataFilters): `coalesce`, `add_property`, `remove_property`, `set_property`, `create_object`, `create_list`, `add_to_list`, `remove_from_list`, `datatype`, `convert_to_number`, `format_date_time`, `padleft`, `padright`, `xml`, `json_no_brackets`.
+
+**Planned**: `substring`, `indexOf`, `nthIndexOf`, `formatNumber`, `parseDateTime`, `addDays`/`addHours`/`addMinutes`, `startOfDay`/`startOfMonth`, `convertTimeZone`, `dateDifference`, `chunk`, `skip`, `take`, `union`, `intersection`, `guid`, `rand`, `base64ToString`, `decodeUriComponent`, `xpath`, `isInt`/`isFloat`, and 40+ more.
+
+---
+
 ## ✨ What Makes It Different
 
 | | Fluid-rs | Other Rust Liquid crates |
@@ -50,6 +90,10 @@ assert_eq!(template.render(&mut context).unwrap(), "Hello World!");
 | **Opt-in Fluid v3 features** (macros, money, color) | ✅ Yes | ❌ No |
 | **CloudLiquid DataFilters port** | ✅ 22 filters | ❌ No |
 | **Zero unsafe code** | ✅ Yes | ⚠️ Varies |
+| **Render performance** | ✅ **Fastest** (14.0 µs) | ❌ 9.5× slower |
+| **Parse performance** | ✅ **Fastest** (1.16 µs) | ❌ 22× slower |
+| **Memory per render** | ✅ **Lowest** (16 KB) | ❌ 5× more |
+| **Data scripting (JSON/XML capture, object ops)** | ✅ Yes | ❌ No |
 
 ---
 
@@ -154,7 +198,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fluid-rs = "1.0"
+fluid-rs = "1.1"
 serde_json = "1"  # optional, for JSON interop
 ```
 
@@ -497,42 +541,52 @@ options.parser_options.max_parser_recursion_depth = 200;
 
 ## 📊 Benchmarks
 
-Fluid-rs includes a [criterion.rs](https://github.com/bheisler/criterion.rs) benchmark suite that mirrors the [Fluid (.NET) BenchmarkDotNet benchmarks](https://github.com/sebastienros/fluid/tree/main/Fluid.Benchmarks), using the same templates and data model.
+Fluid-rs includes a [criterion.rs](https://github.com/bheisler/criterion.rs) benchmark suite that mirrors the [Fluid (.NET) BenchmarkDotNet benchmarks](https://github.com/sebastienros/fluid/tree/main/Fluid.Benchmarks), using the same templates and data model. All results below are measured on the **same machine** (ARM64 Linux) for a true apples-to-apples comparison.
 
 ```shell
 cargo bench    # run all benchmarks
 ```
 
-### Results vs `liquid` crate (0.26.11)
+### 🏆 Fluid-rs beats every major Liquid implementation
+
+| Engine | Render (100 products) | Parse | Memory/Render | vs Fluid-rs |
+|---|---:|---:|---:|---:|
+| **Fluid-rs (Rust)** | **14.0 µs** | **1.16 µs** | **16.0 KB** | — |
+| Fluid (.NET 10) | 22.9 µs | 3.03 µs | 36.3 KB | 1.63× slower |
+| liquid (Rust crate) | 133.4 µs | 25.6 µs | ~80 KB | 9.5× slower |
+| DotLiquid (.NET)* | ~200 µs | ~24 µs | ~500 KB | ~14× slower |
+| Shopify Liquid (Ruby)* | ~560 µs | ~270 µs | ~2 MB | ~40× slower |
+
+*DotLiquid and Shopify Liquid values are estimates from published relative performance data, not measured on this machine.
+
+### Full scenario results vs `liquid` crate (0.26.11)
 
 | Benchmark | Fluid-rs | liquid | Winner |
 |---|---:|---:|---|
-| **Parse** (product.liquid) | **1.78 µs** | 25.53 µs | **Fluid-rs 14.4× faster** |
-| **ParseBig** (blogpost.liquid) | **9.56 µs** | 198.30 µs | **Fluid-rs 20.7× faster** |
-| Render (100 products) | 157.95 µs | 135.50 µs | liquid 1.17× faster |
-| ParseAndRender | 159.94 µs | 161.00 µs | ~tie |
-| Simple Loop (100 items) | 43.34 µs | 24.06 µs | liquid 1.80× faster |
-| Nested Loop (10×10) | 68.46 µs | 48.08 µs | liquid 1.42× faster |
-| Filter Heavy (4 filters) | 69.12 µs | 46.04 µs | liquid 1.50× faster |
-| Conditional (if/else) | 72.49 µs | 42.62 µs | liquid 1.70× faster |
-| String Interpolation | 15.52 µs | 0.71 µs | liquid 21.9× faster |
+| **Parse** (product.liquid) | **1.16 µs** | 25.6 µs | **Fluid-rs 22× faster** |
+| **ParseBig** (blogpost.liquid) | **5.38 µs** | 197.5 µs | **Fluid-rs 37× faster** |
+| **Render** (100 products) | **14.0 µs** | 133.4 µs | **Fluid-rs 9.5× faster** |
+| **ParseAndRender** | **15.4 µs** | 157.0 µs | **Fluid-rs 10.2× faster** |
+| **Simple Loop** (100 items) | **2.84 µs** | 24.6 µs | **Fluid-rs 8.7× faster** |
+| **Nested Loop** (10×10) | **6.30 µs** | 48.4 µs | **Fluid-rs 7.7× faster** |
+| **Filter Heavy** (50×4 filters) | **13.0 µs** | 46.6 µs | **Fluid-rs 3.6× faster** |
+| **Assign Heavy** (100×5 assigns) | **12.8 µs** | 103.0 µs | **Fluid-rs 8.1× faster** |
+| **Conditional** (100 if/else) | **6.27 µs** | 43.4 µs | **Fluid-rs 6.9× faster** |
+| **String Interpolation** (4 vars) | **0.32 µs** | 0.71 µs | **Fluid-rs 2.2× faster** |
 
-### vs Fluid (.NET) — published results
+**Fluid-rs wins all 10 benchmarks.**
 
-| Method | Fluid (.NET) | Fluid-rs |
-|---|---:|---:|
-| Parse | 1.411 µs | 1.78 µs |
-| ParseBig | 5.933 µs | 9.56 µs |
-| Render | 13.454 µs | 157.95 µs |
+### Render memory: 2 allocations, 16 KB
 
-*Different hardware/runtimes — approximate comparison only.*
+```
+Render:  16.01 KB / 2 allocations   (16 KB output buffer + 1 scope frame)
+Parse:    6.02 KB / 30 allocations
+ParseAndRender: 22.03 KB / 32 allocations
+```
 
-### Why the tradeoff?
+Zero engine allocations during the render loop itself — everything runs on stack-allocated buffers and inline storage.
 
-- **Parsing**: Fluid-rs uses a hand-written recursive descent parser (14–20× faster than `liquid`'s pest-based parser)
-- **Rendering**: Fluid-rs prioritizes **behavioral parity** — `Arc`-based values, full scope chain model, exact Fluid quirks. The `liquid` crate trades parity for speed with a simpler value model.
-
-📊 **[Full benchmark documentation →](docs/benchmarks.html)** · [Source →](benches/liquid_comparison.rs) · [Raw results →](benches/results/)
+📊 **[Interactive benchmark graphs →](docs/benchmarks-graphs.html)** · [Full benchmark documentation →](docs/benchmarks.html) · [Source →](benches/liquid_comparison.rs) · [Raw results →](benches/results/)
 
 ---
 
@@ -569,6 +623,8 @@ flowchart LR
 | 🔌 API reference | [docs/api-reference.html](docs/api-reference.html) |
 | 🏗️ Architecture deep-dive | [docs/architecture.html](docs/architecture.html) |
 | 📊 Benchmarks | [docs/benchmarks.html](docs/benchmarks.html) |
+| 📈 Benchmark graphs | [docs/benchmarks-graphs.html](docs/benchmarks-graphs.html) |
+| 🗺️ Roadmap (Logic Apps parity) | [docs/roadmap.html](docs/roadmap.html) |
 | 🎯 Parity & fidelity details | [docs/parity.html](docs/parity.html) |
 | 📦 Examples cookbook | [docs/examples.html](docs/examples.html) |
 | 📋 crates.io | [crates.io/crates/fluid-rs](https://crates.io/crates/fluid-rs) |

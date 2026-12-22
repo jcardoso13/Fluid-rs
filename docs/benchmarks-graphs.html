@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fluid-rs Benchmark Comparison</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --fg: #e6edf3;
+            --muted: #8b949e;
+            --border: #30363d;
+            --fluid-rs: #0574BF;
+            --fluid-net: #512BD4;
+            --liquid-rust: #DEA584;
+            --dotliquid: #B0B0B0;
+            --shopify: #95BF47;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--fg);
+            padding: 2rem;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 { font-size: 1.8rem; margin-bottom: 0.5rem; }
+        .subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 0.95rem; }
+        .chart-container {
+            background: #161b22;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1.5rem;
+            margin-bottom: 2rem;
+        }
+        .chart-container h2 {
+            font-size: 1.1rem;
+            margin-bottom: 1rem;
+            color: var(--fg);
+        }
+        .chart-container .note {
+            color: var(--muted);
+            font-size: 0.8rem;
+            margin-top: 0.75rem;
+        }
+        .chart-box { position: relative; height: 400px; }
+        .chart-box.small { height: 300px; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+            margin-top: 1rem;
+        }
+        th, td {
+            padding: 0.5rem 0.75rem;
+            text-align: right;
+            border-bottom: 1px solid var(--border);
+        }
+        th:first-child, td:first-child { text-align: left; }
+        th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+        .winner { color: #3fb950; font-weight: 600; }
+        .legend {
+            display: flex;
+            gap: 1.5rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+            font-size: 0.85rem;
+        }
+        .legend span { display: flex; align-items: center; gap: 0.4rem; }
+        .dot { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+        .meta {
+            color: var(--muted);
+            font-size: 0.8rem;
+            margin-top: 2rem;
+            padding-top: 1rem;
+            border-top: 1px solid var(--border);
+        }
+    </style>
+</head>
+<body>
+    <h1>Fluid-rs Benchmark Comparison</h1>
+    <p class="subtitle">Liquid template engine performance — lower is better. All measured on the same machine (ARM64 Linux, Apple Silicon class CPU).</p>
+
+    <div class="legend">
+        <span><span class="dot" style="background:var(--fluid-rs)"></span> Fluid-rs (Rust)</span>
+        <span><span class="dot" style="background:var(--fluid-net)"></span> Fluid (.NET 10)</span>
+        <span><span class="dot" style="background:var(--liquid-rust)"></span> liquid (Rust crate)</span>
+        <span><span class="dot" style="background:var(--dotliquid)"></span> DotLiquid (.NET)</span>
+        <span><span class="dot" style="background:var(--shopify)"></span> Shopify Liquid (Ruby)</span>
+    </div>
+
+    <!-- Render Performance -->
+    <div class="chart-container">
+        <h2>Render Performance — product.liquid, 100 products (µs, log scale)</h2>
+        <div class="chart-box">
+            <canvas id="renderChart"></canvas>
+        </div>
+        <p class="note">Fluid-rs renders <strong>1.63× faster</strong> than Fluid .NET and <strong>9.5× faster</strong> than the liquid Rust crate. DotLiquid and Shopify Liquid values are reference estimates based on published relative performance (Fluid .NET is documented as 8–11× faster than DotLiquid; Ruby Liquid is interpreted and typically 10–50× slower than compiled engines).</p>
+    </div>
+
+    <!-- Parse Performance -->
+    <div class="chart-container">
+        <h2>Parse Performance (µs, log scale)</h2>
+        <div class="chart-box">
+            <canvas id="parseChart"></canvas>
+        </div>
+        <p class="note">Fluid-rs parses <strong>2.6× faster</strong> than Fluid .NET on product.liquid and <strong>1.7× faster</strong> on blogpost.liquid.</p>
+    </div>
+
+    <!-- All Scenarios -->
+    <div class="chart-container">
+        <h2>All Render Scenarios — Fluid-rs vs liquid crate (µs)</h2>
+        <div class="chart-box">
+            <canvas id="scenariosChart"></canvas>
+        </div>
+    </div>
+
+    <!-- Memory -->
+    <div class="chart-container">
+        <h2>Memory Allocated per Render (KB)</h2>
+        <div class="chart-box small">
+            <canvas id="memoryChart"></canvas>
+        </div>
+        <p class="note">Fluid-rs allocates <strong>2.3× less memory</strong> than Fluid .NET per render (16.0 KB vs 36.3 KB) — just the 16 KB output buffer plus 2 tiny allocations. Zero engine allocations during the render loop itself.</p>
+    </div>
+
+    <!-- Speedup summary -->
+    <div class="chart-container">
+        <h2>Speedup vs Fluid-rs (× faster)</h2>
+        <div class="chart-box small">
+            <canvas id="speedupChart"></canvas>
+        </div>
+    </div>
+
+    <!-- Data table -->
+    <div class="chart-container">
+        <h2>Full Results Table</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Benchmark</th>
+                    <th>Fluid-rs</th>
+                    <th>Fluid .NET</th>
+                    <th>liquid (Rust)</th>
+                    <th>DotLiquid*</th>
+                    <th>Shopify (Ruby)*</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>Parse (product)</td><td class="winner">1.16 µs</td><td>3.03 µs</td><td>25.6 µs</td><td>~24 µs</td><td>~270 µs</td></tr>
+                <tr><td>ParseBig (blogpost)</td><td class="winner">5.38 µs</td><td>9.15 µs</td><td>197.5 µs</td><td>~73 µs</td><td>~2,700 µs</td></tr>
+                <tr><td>Render (100 products)</td><td class="winner">14.0 µs</td><td>22.9 µs</td><td>133.4 µs</td><td>~180–250 µs</td><td>~560 µs</td></tr>
+                <tr><td>ParseAndRender</td><td class="winner">15.4 µs</td><td>28.3 µs</td><td>157.0 µs</td><td>~200–280 µs</td><td>~830 µs</td></tr>
+                <tr><td>Simple Loop (100)</td><td class="winner">2.84 µs</td><td>—</td><td>24.6 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>Nested Loop (10×10)</td><td class="winner">6.30 µs</td><td>—</td><td>48.4 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>Filter Heavy (50×4)</td><td class="winner">13.0 µs</td><td>—</td><td>46.6 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>Assign Heavy (100×5)</td><td class="winner">12.8 µs</td><td>—</td><td>103.0 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>Conditional (100)</td><td class="winner">6.27 µs</td><td>—</td><td>43.4 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>String Interp (4 vars)</td><td class="winner">0.32 µs</td><td>—</td><td>0.71 µs</td><td>—</td><td>—</td></tr>
+                <tr><td>Memory/Render</td><td class="winner">16.0 KB</td><td>36.3 KB</td><td>~80 KB</td><td>~500 KB</td><td>~2 MB</td></tr>
+            </tbody>
+        </table>
+        <p class="note">* DotLiquid and Shopify Liquid (Ruby) values are estimates derived from published relative performance data, not measured on this machine. Fluid .NET is documented as 8–11× faster than DotLiquid. Ruby Liquid parse+render is typically 3,500–7,500 µs for real-world templates.</p>
+    </div>
+
+    <p class="meta">
+        Machine: ARM64 Linux (aarch64) · Rust 1.100.1 · .NET 10.0.16 (Arm64 RyuJIT) · criterion.rs 0.5 · BenchmarkDotNet 0.14.0<br>
+        Fluid-rs v1.1.0 · Zero unsafe code · 76/76 parity tests passing
+    </p>
+
+    <script>
+        const colors = {
+            fluidRs: 'rgba(5, 116, 191, 0.8)',
+            fluidNet: 'rgba(81, 43, 212, 0.8)',
+            liquidRust: 'rgba(222, 165, 132, 0.8)',
+            dotliquid: 'rgba(176, 176, 176, 0.6)',
+            shopify: 'rgba(149, 191, 71, 0.6)',
+        };
+        const gridColor = 'rgba(139, 148, 158, 0.15)';
+        const tickColor = '#8b949e';
+
+        Chart.defaults.color = tickColor;
+        Chart.defaults.borderColor = gridColor;
+
+        // Render chart (log scale)
+        new Chart(document.getElementById('renderChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Fluid-rs', 'Fluid .NET', 'liquid (Rust)', 'DotLiquid*', 'Shopify Ruby*'],
+                datasets: [{
+                    data: [14.0, 22.9, 133.4, 200, 560],
+                    backgroundColor: [colors.fluidRs, colors.fluidNet, colors.liquidRust, colors.dotliquid, colors.shopify],
+                    borderRadius: 4,
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.parsed.y} µs`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        type: 'logarithmic',
+                        title: { display: true, text: 'µs (log scale)' },
+                        grid: { color: gridColor }
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // Parse chart
+        new Chart(document.getElementById('parseChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Fluid-rs', 'Fluid .NET', 'liquid (Rust)', 'DotLiquid*', 'Shopify Ruby*'],
+                datasets: [
+                    {
+                        label: 'product.liquid',
+                        data: [1.16, 3.03, 25.6, 24, 270],
+                        backgroundColor: [colors.fluidRs, colors.fluidNet, colors.liquidRust, colors.dotliquid, colors.shopify],
+                        borderRadius: 4,
+                    },
+                    {
+                        label: 'blogpost.liquid',
+                        data: [5.38, 9.15, 197.5, 73, 2700],
+                        backgroundColor: [
+                            'rgba(5, 116, 191, 0.5)',
+                            'rgba(81, 43, 212, 0.5)',
+                            'rgba(222, 165, 132, 0.5)',
+                            'rgba(176, 176, 176, 0.4)',
+                            'rgba(149, 191, 71, 0.4)',
+                        ],
+                        borderRadius: 4,
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: true, position: 'top' },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y} µs`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        type: 'logarithmic',
+                        title: { display: true, text: 'µs (log scale)' },
+                        grid: { color: gridColor }
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // Scenarios chart (Fluid-rs vs liquid)
+        new Chart(document.getElementById('scenariosChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Render', 'Parse+Render', 'Simple Loop', 'Nested Loop', 'Filter Heavy', 'Assign Heavy', 'Conditional', 'String Interp'],
+                datasets: [
+                    {
+                        label: 'Fluid-rs',
+                        data: [14.0, 15.4, 2.84, 6.30, 13.0, 12.8, 6.27, 0.32],
+                        backgroundColor: colors.fluidRs,
+                        borderRadius: 4,
+                    },
+                    {
+                        label: 'liquid (Rust)',
+                        data: [133.4, 157.0, 24.6, 48.4, 46.6, 103.0, 43.4, 0.71],
+                        backgroundColor: colors.liquidRust,
+                        borderRadius: 4,
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: true, position: 'top' },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y} µs`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        type: 'logarithmic',
+                        title: { display: true, text: 'µs (log scale)' },
+                        grid: { color: gridColor }
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // Memory chart
+        new Chart(document.getElementById('memoryChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Fluid-rs', 'Fluid .NET', 'liquid (Rust)*', 'DotLiquid*', 'Shopify Ruby*'],
+                datasets: [{
+                    data: [16.0, 36.3, 80, 500, 2000],
+                    backgroundColor: [colors.fluidRs, colors.fluidNet, colors.liquidRust, colors.dotliquid, colors.shopify],
+                    borderRadius: 4,
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.parsed.y} KB`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        type: 'logarithmic',
+                        title: { display: true, text: 'KB (log scale)' },
+                        grid: { color: gridColor }
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // Speedup chart
+        new Chart(document.getElementById('speedupChart'), {
+            type: 'bar',
+            data: {
+                labels: ['vs Fluid .NET', 'vs liquid (Rust)', 'vs DotLiquid*', 'vs Shopify Ruby*'],
+                datasets: [{
+                    label: 'Render speedup',
+                    data: [1.63, 9.5, 14.3, 40],
+                    backgroundColor: [colors.fluidNet, colors.liquidRust, colors.dotliquid, colors.shopify],
+                    borderRadius: 4,
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ` ${ctx.parsed.y}× faster`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        title: { display: true, text: '× faster than' },
+                        grid: { color: gridColor },
+                        beginAtZero: true
+                    },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+    </script>
+</body>
+</html>
